@@ -31,7 +31,10 @@ Defined in `datapulse/models.py`. Every analyzer returns the same shape, so engi
 - **Escalation:** a Warning on a column used in the user's code becomes Critical.
 
 ## Score
-`score = 100 - (15 x critical + 5 x warning + 1 x info)`, clamped to 0-100. Document any change here.
+- Base formula: `score = 100 - (15 x critical + 5 x warning + 1 x info)`, clamped to `0-100`, computed on deduplicated findings (keyed by `(category, column, normalized_title)`).
+- Severity penalty caps prevent minor/moderate findings from saturating the score to zero: `info` capped at `10`, `warning` capped at `35`, `critical` capped at `100`.
+- Health status bands: `90-100` (`Healthy`), `70-89` (`Needs Attention`), `40-69` (`Degraded`), `0-39` (`Critical`).
+- `scoring.evaluate_health(findings)` returns the full `HealthScoreResult` breakdown; `scoring.health_score(findings)` returns the integer score.
 
 ## Design decisions to record as we go
 - Why PSI (standard drift measure in credit/ML monitoring) and not only mean shift.

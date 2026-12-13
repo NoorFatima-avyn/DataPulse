@@ -1,6 +1,6 @@
 # DataPulse API
 
-The browser calls the FastAPI service directly. The default local API base URL is `http://localhost:8000`; the frontend configures this with `NEXT_PUBLIC_DATAPULSE_API_URL`. The public MVP has no login or account-level quotas.
+In production, the browser calls the FastAPI service through the same-origin relative path `/api/v1/analyze`, routed by Vercel Services. For separate local Next.js and FastAPI processes, set `NEXT_PUBLIC_DATAPULSE_API_URL` in `frontend/.env.local` to the local API origin (default example: `http://localhost:8000`). The public MVP has no login or account-level quotas.
 
 FastAPI's interactive documentation and OpenAPI schema are available at `/docs` and `/openapi.json` when the service is running.
 
@@ -143,6 +143,6 @@ The default rate limit is 30 `POST /api/v1/analyze` requests per 60 seconds per 
 
 ## CORS
 
-`DATAPULSE_CORS_ORIGINS` is a comma-separated list of browser origins. Its local default is `http://localhost:3000`. CORS allows `GET` and `POST`, the `Content-Type` request header, and does not allow credentials. Set only the actual frontend Vercel origin(s) in the backend project's deployment environment; do not use CORS as authentication or trust `X-Forwarded-For` for quotas.
+`DATAPULSE_CORS_ORIGINS` is a local-development setting for separately run frontend and backend processes; its default is `http://localhost:3000`. Production browser requests are same-origin through Vercel Services and do not require CORS configuration. CORS allows `GET` and `POST`, the `Content-Type` request header, and does not allow credentials. Do not use CORS as authentication or trust `X-Forwarded-For` for quotas.
 
 See [Environment configuration](ENVIRONMENT.md) for settings and [Security](SECURITY.md) for deployment guidance.

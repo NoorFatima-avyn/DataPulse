@@ -155,12 +155,14 @@ def test_upload_limit_defaults_below_vercel_limit_and_allows_beta_override(
     assert api_main._settings_from_env().max_upload_bytes == 20 * 1024 * 1024
 
 
-def test_vercel_requires_deployment_cors_origins(monkeypatch: pytest.MonkeyPatch):
+def test_vercel_does_not_require_cors_origins(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("VERCEL", "1")
     monkeypatch.delenv("DATAPULSE_CORS_ORIGINS", raising=False)
 
-    with pytest.raises(RuntimeError, match="DATAPULSE_CORS_ORIGINS must be set"):
-        api_main.create_app()
+    app = api_main.create_app()
+
+    assert api_main._settings_from_env().cors_origins == ()
+    assert all(middleware.cls is not api_main.CORSMiddleware for middleware in app.user_middleware)
 
 
 def test_analyze_returns_structured_report_and_markdown(monkeypatch: pytest.MonkeyPatch):
@@ -486,6 +488,7 @@ def test_internal_analysis_error_is_not_exposed_or_logged(
 
 
 def test_cors_origins_are_loaded_from_environment(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("VERCEL", raising=False)
     monkeypatch.setenv(
         "DATAPULSE_CORS_ORIGINS",
         "https://frontend.example, http://localhost:3000",
@@ -503,6 +506,23 @@ def test_cors_origins_are_loaded_from_environment(monkeypatch: pytest.MonkeyPatc
 
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == "https://frontend.example"
+
+
+def test_localhost_cors_remains_enabled_by_default(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("DATAPULSE_CORS_ORIGINS", raising=False)
+
+    response = TestClient(create_app()).options(
+        ANALYZE_PATH,
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
 
 
 ANALYZE_PATH = "/api/v1/analyze"

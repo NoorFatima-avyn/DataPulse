@@ -9,6 +9,3 @@ exclude = [".venv"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]
-
-[tool.vercel]
-entrypoint = "api.main:app"

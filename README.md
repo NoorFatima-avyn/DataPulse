@@ -68,9 +68,10 @@ sample_data/              Example datasets and consumer script
 tests/                    Python test suite
 frontend/tests/           Frontend component and API-client tests
 docs/                     Architecture, API, environment and security docs
-render.yaml               Legacy Render Blueprint (not used by the Vercel projects)
-.python-version           Python 3.12 runtime for the Vercel backend
-pyproject.toml            Ruff/pytest config and explicit Vercel app entrypoint
+render.yaml               Legacy Render Blueprint (not used by the Vercel deployment)
+.python-version           Python 3.12 runtime for the FastAPI service
+vercel.json               Vercel Services roots and same-domain routing
+pyproject.toml            Ruff and pytest configuration
 requirements-prototype.txt Optional dependencies for the old Streamlit scaffold
 ```
 
@@ -127,7 +128,7 @@ Copy-Item .env.example .env.local
 npm run dev
 ```
 
-On macOS/Linux, use `cp .env.example .env.local` instead of `Copy-Item`. Open `http://localhost:3000`. The frontend environment file points the browser to the backend at `http://localhost:8000`; the backend's default CORS origin is `http://localhost:3000`.
+On macOS/Linux, use `cp .env.example .env.local` instead of `Copy-Item`. Open `http://localhost:3000`. The frontend environment file points local browser requests to the separately running backend at `http://localhost:8000`; FastAPI allows `http://localhost:3000` by default for local development. For Vercel Services, use `vercel dev` from the repository root to run the services together on one local origin.
 
 For API details and a direct upload example, see [API documentation](docs/API.md).
 
@@ -155,35 +156,12 @@ Callers served by the same process share its in-memory rate budget: the public M
 
 ## Deploy
 
-Create two Vercel projects connected to the same GitHub repository.
+Deploy through **one Vercel project**, connected to this GitHub repository, with the repository root as the project root and `phase-2-web-app` as the Production Branch. The root [vercel.json](vercel.json) declares two Vercel Services in the same deployment:
 
-### Project 1 — Frontend
+- The existing Next.js app at service root `frontend/`, with the `nextjs` framework.
+- The existing FastAPI app at service root `./`, with the `fastapi` framework, Python 3.12 from `.python-version`, and `api.main:app` as its entrypoint. Its dependencies come from root `requirements.txt`.
 
-- **Git Repository:** `NoorFatima-avyn/DataPulse`
-- **Production Branch:** `phase-2-web-app`
-- **Root Directory:** `frontend`
-- **Framework Preset:** Next.js
-- **Node.js Version:** 22
-- **Install Command:** `npm ci`
-- **Build Command:** `npm run build`
-- **Output Directory:** default/blank
-- **Environment Variable:** `NEXT_PUBLIC_DATAPULSE_API_URL` = actual backend project's HTTPS origin. Set it in the environments where the frontend is built.
-
-### Project 2 — Backend
-
-- **Git Repository:** `NoorFatima-avyn/DataPulse`
-- **Production Branch:** `phase-2-web-app`
-- **Root Directory:** repository root (`.`)
-- **Framework Preset:** FastAPI
-- **Python Version:** 3.12 from `.python-version`
-- **Install Command:** default (Vercel installs from root `requirements.txt`)
-- **Build Command:** default/blank
-- **Environment Variable:** `DATAPULSE_CORS_ORIGINS` = actual frontend HTTPS origin(s) for the applicable deployment environment. Set the Production value after the frontend is deployed; this is required at Vercel startup.
-- **Environment Variable:** `DATAPULSE_MAX_UPLOAD_BYTES=4194304` for the standard Vercel body limit. Leave `VERCEL_SUPPORT_LARGE_REQUEST_BODY` unset unless deliberately enabling the beta.
-
-The backend entrypoint is pinned as `api.main:app` in `pyproject.toml`; its imports resolve the existing `api/` and `datapulse/` packages from the repository root. Deploy the frontend once to obtain its actual origin, configure that origin for backend CORS, deploy the backend, then set the backend's actual HTTPS origin in the frontend variable and redeploy.
-
-Do not set `GEMINI_API_KEY` in the frontend project or in any `NEXT_PUBLIC_*` variable. To enable Gemini, add it as a protected backend environment variable only. See [Environment configuration](docs/ENVIRONMENT.md) for all settings, including the optional Vercel upload beta.
+The ordered service rewrites route `/api/*` to FastAPI and every other path to Next.js. The backend receives the original path, so `/api/v1/healthz` and `/api/v1/analyze` remain unchanged. The browser requests `/api/v1/analyze` on the current origin; no backend URL or production `NEXT_PUBLIC_DATAPULSE_API_URL` is needed. Vercel Services is currently **Beta**; confirm it is available in your Vercel dashboard before setup. See [Environment configuration](docs/ENVIRONMENT.md) for exact project settings, local workflows, and optional Gemini configuration.
 
 ## Testing and linting
 
@@ -207,7 +185,7 @@ npm run build
 - Uploaded Python and notebook code is parsed for column references; it is never executed.
 - The API processes data for the current request and closes its temporary upload streams after analysis. Responses are marked `Cache-Control: no-store`; the application does not provide persistent dataset storage.
 - Gemini is optional. When configured, the backend sends only allow-listed finding metadata (category, severity, and a coarse issue type), not dataset values, column names, or uploaded code.
-- `GEMINI_API_KEY` is a backend secret. `NEXT_PUBLIC_DATAPULSE_API_URL` is intentionally public and must not contain credentials.
+- `GEMINI_API_KEY` is optional and backend code only; never expose it with a `NEXT_PUBLIC_*` variable. `NEXT_PUBLIC_DATAPULSE_API_URL` is for local development and is not required in production.
 - The API is intentionally public without login. Rate and concurrency controls are process-local, not global or per-user; limits are not shared across Vercel instances.
 - Upload and data-shape limits, concurrency, and upload timeout bound normal work, but do not provide a hard CPU kill or guaranteed fairness against abuse. Keep the configured limits conservative and monitor service resource use.
 

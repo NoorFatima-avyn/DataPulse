@@ -29,13 +29,13 @@ The byte, row, and cell caps reduce but do not eliminate memory/CPU amplificatio
 
 ## Gemini and secrets
 
-Gemini is disabled by default. `GEMINI_API_KEY` is absent from the sample `.env`. When deliberately enabled, configure a real key only as a protected backend Vercel environment variable. The backend sends only allow-listed category, severity, and coarse issue-type metadata; it does not send dataset values, column names, finding text, or uploaded source.
+Gemini is disabled by default. `GEMINI_API_KEY` is absent from the sample `.env`. When deliberately enabled, configure it as a protected Vercel project environment secret and only backend Python code reads it. It must not be prefixed `NEXT_PUBLIC_` or included in frontend code. Vercel Services environment variables are project-level rather than service-scoped in the documented configuration, so the secret is available to server runtimes in this project; do not assume service-level isolation. The backend sends only allow-listed category, severity, and coarse issue-type metadata; it does not send dataset values, column names, finding text, or uploaded source.
 
-The API key is sent to Google's Gemini endpoint from the backend and is not included in reports or frontend code. Configure it only in the backend Vercel project's protected environment, never in the frontend project or a `NEXT_PUBLIC_*` variable. `NEXT_PUBLIC_DATAPULSE_API_URL` is intentionally public and should contain only the actual backend HTTPS origin.
+The API key is sent to Google's Gemini endpoint from the backend and is not included in reports or frontend code. Never expose it through a `NEXT_PUBLIC_*` variable. `NEXT_PUBLIC_DATAPULSE_API_URL` is local-development-only; it is not used in production.
 
 ## Network and hosting
 
-- Set backend `DATAPULSE_CORS_ORIGINS` to the exact actual Vercel frontend origin(s) as a deployment-time environment variable. CORS controls browser response access; it does not authenticate callers or stop direct HTTP clients. Avoid broad origins.
+- Production frontend and backend routes share one origin, so production browser requests do not need CORS. `DATAPULSE_CORS_ORIGINS` is retained only for separately run local development. Same-origin routing does not authenticate API callers.
 - Do not enable trust in arbitrary forwarded headers. If a future feature uses client IPs, first establish the hosting proxy's documented header and trusted-proxy ranges.
 - There is no authentication or global rate limiter; the in-process budget is only a per-process guard. Do not describe it as a deployment-wide limit.
 - FastAPI's `/docs` and `/openapi.json` are enabled by default; they expose the API schema, not uploaded data. Disable them only if they are not useful for the deployed MVP.

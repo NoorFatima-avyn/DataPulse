@@ -151,8 +151,9 @@ afterEach(() => {
 });
 
 describe("analyzeDatasets", () => {
-  it("sends the required multipart fields and returns the backend report", async () => {
-    vi.stubEnv("NEXT_PUBLIC_DATAPULSE_API_URL", "https://api.example.test/");
+  it("uses the same-origin API path in production even if a local URL is set", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("NEXT_PUBLIC_DATAPULSE_API_URL", "http://localhost:8000");
     const responsePayload = validResponse();
     const fetchMock = vi
       .fn<typeof fetch>()
@@ -168,7 +169,7 @@ describe("analyzeDatasets", () => {
     await expect(analyzeDatasets(files)).resolves.toEqual(responsePayload);
 
     const [url, request] = fetchMock.mock.calls[0];
-    expect(url).toBe("https://api.example.test/api/v1/analyze");
+    expect(url).toBe("/api/v1/analyze");
     expect(request?.method).toBe("POST");
     expect(request?.cache).toBe("no-store");
     expect(request?.body).toBeInstanceOf(FormData);
@@ -176,6 +177,24 @@ describe("analyzeDatasets", () => {
     expect((formData.get("old_csv") as File).name).toBe("older.csv");
     expect((formData.get("new_csv") as File).name).toBe("newer.csv");
     expect(formData.has("code_file")).toBe(false);
+  });
+
+  it("uses the explicitly configured local backend origin without duplicating API paths", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("NEXT_PUBLIC_DATAPULSE_API_URL", "http://localhost:8000/api/");
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        new Response(JSON.stringify(validResponse()), { status: 200 }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await analyzeDatasets({
+      oldCsv: new File(["id\n1\n"], "older.csv"),
+      newCsv: new File(["id\n2\n"], "newer.csv"),
+    });
+
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:8000/api/v1/analyze");
   });
 
   it("includes the optional code file under the backend multipart field name", async () => {
@@ -199,6 +218,7 @@ describe("analyzeDatasets", () => {
   });
 
   it("reports backend-unavailable and failed HTTP responses", async () => {
+    vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("NEXT_PUBLIC_DATAPULSE_API_URL", "https://api.example.test");
     vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockRejectedValue(new Error("offline")));
     const files = {
@@ -222,6 +242,7 @@ describe("analyzeDatasets", () => {
     [200, "The backend returned a response that was not valid JSON."],
     [502, "The analysis request failed with status 502."],
   ])("handles non-JSON backend responses with status %i", async (status, message) => {
+    vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("NEXT_PUBLIC_DATAPULSE_API_URL", "https://api.example.test");
     vi.stubGlobal(
       "fetch",
@@ -276,6 +297,7 @@ describe("analyzeDatasets", () => {
     expect(isAnalysisResponse(invalidRules)).toBe(false);
     expect(isAnalysisResponse(invalidColumn)).toBe(false);
 
+    vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("NEXT_PUBLIC_DATAPULSE_API_URL", "https://api.example.test");
     vi.stubGlobal(
       "fetch",

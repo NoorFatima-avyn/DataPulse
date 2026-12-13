@@ -1,6 +1,6 @@
 # DataPulse architecture
 
-The public MVP consists of a Next.js browser application and a Python FastAPI function deployed as two Vercel projects from the same GitHub repository, plus the existing Python analysis engine. There are no accounts, login flow, user database, persistent uploads, or job queue. The frontend calls FastAPI directly; Next.js does not proxy uploads through an application route.
+The public MVP consists of one Vercel project with the existing Next.js browser application and Python FastAPI backend deployed together as Vercel Services from one GitHub repository. Both share one deployment URL and production domain. There are no accounts, login flow, user database, persistent uploads, or job queue. The browser calls the backend at the same origin; Next.js does not proxy uploads through an application route.
 
 ## Components
 
@@ -8,7 +8,7 @@ The public MVP consists of a Next.js browser application and a Python FastAPI fu
 
 `frontend/src/app/` contains the App Router page and shared styles. `frontend/src/components/` contains the dashboard, upload panel, score and finding views, comparison UI, and report download controls. `frontend/src/lib/api-client.ts` submits a `FormData` request to the configured API URL and validates the response against the TypeScript report types.
 
-The browser renders the returned report and creates JSON/Markdown downloads from that response. It does not create fallback analysis metrics.
+The browser renders the returned report and creates JSON/Markdown downloads from that response. In production its API requests use same-origin relative paths. For separate local Next.js/FastAPI processes, `NEXT_PUBLIC_DATAPULSE_API_URL` may explicitly point to the local API origin. The browser does not create fallback analysis metrics.
 
 ### FastAPI layer
 
@@ -17,7 +17,7 @@ The browser renders the returned report and creates JSON/Markdown downloads from
 - `GET /api/v1/healthz` for a simple health check.
 - `POST /api/v1/analyze` for the two CSV files and optional code file.
 
-The API validates filename extensions and configured byte/row/cell limits, applies configured CORS, rate-limits analysis requests with a process-local sliding window, and admits only the configured number of concurrent requests. It bounds the time spent receiving the complete request body, maps loader errors to generic client responses, marks analysis responses `Cache-Control: no-store`, and closes uploaded temporary streams after the request. It returns a JSON object containing the structured report and its Markdown rendering.
+The API validates filename extensions and configured byte/row/cell limits, applies localhost CORS only for separately run local development, rate-limits analysis requests with a process-local sliding window, and admits only the configured number of concurrent requests. It bounds the time spent receiving the complete request body, maps loader errors to generic client responses, marks analysis responses `Cache-Control: no-store`, and closes uploaded temporary streams after the request. It returns a JSON object containing the structured report and its Markdown rendering.
 
 The rate limit and concurrency guard are process-local, not global, per-user, or per-IP limits. Vercel can serve requests from multiple serverless instances; each process has its own counters and semaphore, and state may reset when an instance is recycled. DataPulse does not infer a client identity from `X-Forwarded-For`.
 
@@ -62,14 +62,11 @@ Gemini is configured on the backend only. If `GEMINI_API_KEY` is absent, blank, 
 
 ## Deployment
 
-Create two Vercel projects connected to this same GitHub repository:
+Create one Vercel project connected to this GitHub repository with the repository root as the project root and `phase-2-web-app` as its Production Branch. The root `vercel.json` declares two services: Next.js at `frontend/` (`framework: nextjs`) and FastAPI at `./` (`framework: fastapi`, `entrypoint: api.main:app`). The Python service uses Python 3.12 from `.python-version` and dependencies from root `requirements.txt`. Vercel Services is currently Beta; confirm it is available in the dashboard before setup.
 
-1. **Frontend:** same GitHub repository, production branch `phase-2-web-app`, root directory `frontend`, Framework Preset Next.js, install command `npm ci`, build command `npm run build`. Set `NEXT_PUBLIC_DATAPULSE_API_URL` to the actual backend project's HTTPS origin in each frontend build environment.
-2. **Backend:** same GitHub repository and production branch, repository root (`.`), Framework Preset FastAPI, Python 3.12 from `.python-version`, and dependencies from root `requirements.txt`. `pyproject.toml` explicitly points Vercel to `api.main:app`; the app imports the existing `api.analysis` and `datapulse` packages without changing routes or response shapes. Set `DATAPULSE_CORS_ORIGINS` at deployment time to the exact frontend origin(s) and `DATAPULSE_MAX_UPLOAD_BYTES=4194304`; do not put guessed URLs in source.
+The ordered top-level service rewrites send `/api/(.*)` to FastAPI first and `/(.*)` to Next.js second. Vercel preserves the request path, so `/api/v1/healthz` and `/api/v1/analyze` reach the existing FastAPI routes unchanged. All other paths, including `/` and frontend routes, are handled by Next.js. Browser API requests use the same-origin relative path; production does not require `NEXT_PUBLIC_DATAPULSE_API_URL` or cross-origin CORS configuration. The backend default upload cap is 4 MiB, below Vercel's standard 4.5 MB function request-body limit. Do not enable the optional 20 MiB beta by default.
 
-The backend's default complete multipart request limit is 4 MiB, below Vercel's standard 4.5 MB function request-body limit. Keep that setting unless the Vercel project exposes the public-beta 20 MiB request-body option; only then set `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1`, configure 4 GB Performance memory, and set `DATAPULSE_MAX_UPLOAD_BYTES=20971520`. Beta availability is plan/project dependent and must be confirmed in the dashboard.
-
-Uploads are held in scoped `SpooledTemporaryFile` instances, which spill to the runtime's temporary filesystem above 1 MiB and are closed after processing. Vercel's function filesystem is ephemeral; it is not persistent storage. The analysis is synchronous, and the in-process rate and concurrency controls do not coordinate across Vercel instances.
+Uploads are held in scoped `SpooledTemporaryFile` instances, which spill to the runtime's temporary filesystem above 1 MiB and are closed after processing. Vercel's function filesystem is ephemeral; it is not persistent storage. The analysis is synchronous, and the in-process rate and concurrency controls do not coordinate across Vercel function instances.
 
 The analysis work is synchronous in the API process. Request-body timeout and input/concurrency limits bound normal work, but there is no hard CPU timeout or durable job handling. A function timeout/recycle interrupts an in-flight analysis; users can submit it again. The runtime dependencies include pandas, NumPy, and SciPy. A sampled Python 3.12 Linux-wheel resolution of `requirements.txt` was 64.7 MiB compressed and 211.5 MiB expanded, below Vercel's standard 500 MB uncompressed Python bundle limit. The requirements are not pinned, so these measurements can vary; this is a dependency-wheel estimate, not a measured final Vercel bundle.
 

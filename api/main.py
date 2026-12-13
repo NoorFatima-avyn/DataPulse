@@ -69,9 +69,9 @@ def _int_setting(name: str, default: int, minimum: int, maximum: int) -> int:
 
 def _cors_origins() -> tuple[str, ...]:
     configured = os.getenv(CORS_ORIGINS_ENV)
+    if os.getenv("VERCEL") == "1":
+        return ()
     if not configured or not configured.strip():
-        if os.getenv("VERCEL") == "1":
-            raise RuntimeError(f"{CORS_ORIGINS_ENV} must be set in the Vercel environment.")
         configured = "http://localhost:3000"
     return tuple(origin.strip() for origin in configured.split(",") if origin.strip())
 
@@ -338,13 +338,14 @@ def create_app() -> FastAPI:
         _RequestBodyLimitMiddleware,
         settings=settings,
     )
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=list(settings.cors_origins),
-        allow_credentials=False,
-        allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type"],
-    )
+    if settings.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(settings.cors_origins),
+            allow_credentials=False,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type"],
+        )
 
     @app.get("/api/v1/healthz")
     def healthz() -> dict[str, str]:

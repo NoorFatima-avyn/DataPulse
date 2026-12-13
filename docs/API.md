@@ -1,6 +1,6 @@
 # DataPulse API
 
-The browser calls the FastAPI service directly. The default local API base URL is `http://localhost:8000`; the frontend configures this with `NEXT_PUBLIC_DATAPULSE_API_URL`.
+The browser calls the FastAPI service directly. The default local API base URL is `http://localhost:8000`; the frontend configures this with `NEXT_PUBLIC_DATAPULSE_API_URL`. The public MVP has no login or account-level quotas.
 
 FastAPI's interactive documentation and OpenAPI schema are available at `/docs` and `/openapi.json` when the service is running.
 
@@ -37,7 +37,7 @@ curl -X POST http://localhost:8000/api/v1/analyze \
 
 ## Success response
 
-The endpoint returns HTTP `200` with:
+The endpoint returns HTTP `200` with `Cache-Control: no-store`:
 
 ```json
 {
@@ -121,19 +121,28 @@ Errors use FastAPI's JSON error shape, typically `{"detail": "..."}`.
 | Status | Meaning |
 |---|---|
 | `400 Bad Request` | Invalid `Content-Length` header, or the API could not inspect an uploaded file size. |
-| `413 Payload Too Large` | Request body exceeds its configured limit, or the combined uploaded file sizes exceed it. |
+| `408 Request Timeout` | The request body was not fully received within the configured upload timeout. |
+| `429 Too Many Requests` | The per-process analysis request budget is exhausted. `Retry-After` gives the number of seconds before retrying. |
+| `413 Payload Too Large` | Request body exceeds its configured limit, combined uploaded files exceed the limit, or a CSV exceeds configured row/cell limits. |
 | `415 Unsupported Media Type` | A required CSV filename is not `.csv`, or `code_file` is not `.py`/`.ipynb`. |
 | `422 Unprocessable Entity` | Required multipart fields are missing, or uploaded content is invalid (including malformed CSV, invalid encoding, or invalid notebook JSON). |
-| `500 Internal Server Error` | Invalid upload-limit configuration or an unexpected analysis failure. The API returns a generic analysis error rather than engine internals. |
+| `503 Service Unavailable` | The configured number of concurrent analysis requests is already active. Includes `Retry-After: 1`. |
+| `500 Internal Server Error` | Unexpected analysis failure. Invalid limit configuration prevents app startup. The API returns a generic analysis error rather than engine internals. |
 
 The API does not expose raw exception messages for file-content or analysis failures. Framework-level request validation errors may include a `detail` array instead of a string.
 
 ## Upload limits
 
-`DATAPULSE_MAX_UPLOAD_BYTES` sets the maximum complete request-body size, including multipart overhead and all uploaded files together. The default is `20971520` bytes (20 MiB); the allowed range is 1 byte to `104857600` bytes (100 MiB). The API also checks the combined file sizes. The underlying loader's per-file limit is 100 MiB, and CSV input is limited to 500 columns.
+`DATAPULSE_MAX_UPLOAD_BYTES` limits the complete request body, including multipart overhead and all uploaded files together. The default and maximum are `20971520` bytes (20 MiB); it can be configured lower. The loader's standalone per-file ceiling is 100 MiB, but the API's 20 MiB combined request cap applies first.
+
+Each CSV is limited by default to 100,000 data rows and 500,000 data cells (`data rows × columns`); the header is excluded from the cell count. The existing 500-column limit also applies. Exceeding a configured row/cell limit returns a generic `413`.
+
+The default rate limit is 30 `POST /api/v1/analyze` requests per 60 seconds per running process. All anonymous callers share this rolling window; requests are not attributed to an IP address or account. The default concurrency limit is one request from upload receipt through analysis response. Excess concurrent requests receive `503` rather than being queued.
+
+`DATAPULSE_UPLOAD_TIMEOUT_SECONDS` defaults to 120 seconds and bounds receipt of the complete request body. It does **not** forcibly stop synchronous pandas/analysis work after the body is received. Input shape limits and concurrency bound that work; configure any outer hosting/proxy response timeout with that limitation in mind.
 
 ## CORS
 
-`DATAPULSE_CORS_ORIGINS` is a comma-separated list of browser origins. Its default is `http://localhost:3000`. CORS allows `GET` and `POST`, the `Content-Type` request header, and does not allow credentials. Set the exact frontend origin(s) required by the deployment.
+`DATAPULSE_CORS_ORIGINS` is a comma-separated list of browser origins. Its local default is `http://localhost:3000`. CORS allows `GET` and `POST`, the `Content-Type` request header, and does not allow credentials. Set only the exact deployed Vercel origin(s) in Render; do not use CORS as authentication or trust `X-Forwarded-For` for quotas.
 
 See [Environment configuration](ENVIRONMENT.md) for settings and [Security](SECURITY.md) for deployment guidance.

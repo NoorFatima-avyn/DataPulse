@@ -1,38 +1,47 @@
 # Security and privacy
 
-This document describes the current implementation and deployment boundaries. It is not a security certification or a substitute for deployment-specific review.
+DataPulse is a deliberately public, no-login student-project MVP. It has no accounts, user database, persistent uploads, per-user quotas, or access-control boundary. Anyone who can reach the Render API can submit analyses. The service-wide limits below reduce accidental and repeated consumption, but they do not provide identity, fairness, or a guarantee against a determined denial of service.
+
+## Public request and resource controls
+
+- The complete multipart request is capped at 20 MiB by default, including all files and multipart overhead.
+- Each CSV defaults to at most 100,000 data rows and 500,000 data cells, plus the existing 500-column limit.
+- A process-local rolling rate limit allows 30 analysis attempts per 60 seconds by default.
+- One request may be receiving or analyzing at a time by default. Excess concurrent requests receive `503`; exhausted request budgets receive `429` with `Retry-After`.
+- The request body must be received within 120 seconds by default; otherwise the API returns `408`.
+- Limits can be tuned through backend environment settings, within validated maximums. Keep the Render defaults conservative until load-tested.
+
+Rate counts and concurrency are in memory. All anonymous callers share one process's rate budget; it resets on restart and is not coordinated across multiple workers or instances. There are no account-level quotas. Render forwards inbound traffic through its load balancer, but DataPulse does not rely on or trust `X-Forwarded-For` to identify a caller. The application does not currently have a verified client-IP extraction contract. Render documents TLS termination and forwarding to the service in its [Web Services documentation](https://render.com/docs/web-services).
+
+This design intentionally avoids an IP-based limit that could be spoofed or collapse all requests behind the proxy into one apparent address. The global budget can still be exhausted by any caller, affecting other visitors. Do not describe it as per-user protection.
 
 ## Uploaded data and code
 
-- CSVs are sent from the browser to the configured FastAPI service, parsed for the analysis request, and used to construct the report returned to that browser. The application does not provide persistent dataset storage or analysis history.
-- Upload sizes are limited at the request-body level (20 MiB by default, configurable up to 100 MiB), and the loader has a 100 MiB per-file limit. CSV files are limited to 500 columns.
-- FastAPI spools incoming request bodies and upload files to temporary storage as needed. The endpoint closes its uploaded file streams in a `finally` block after handling the request. This is request cleanup, not a guarantee about host-level storage lifecycle, crash recovery, backups, or deployment logs.
-- Uploaded `.py` files and notebook code cells are parsed with Python's AST-based static analysis to identify supported column references. They are never imported or executed; notebook markdown and output cells are ignored.
-- The report can contain dataset-derived information such as column profiles, category summaries, finding values, filenames, and (when code analysis is used) code-reference snippets. Treat API responses and browser downloads as potentially sensitive and protect them accordingly.
+- CSVs and optional code are sent directly from the browser to FastAPI and processed for that request. DataPulse does not retain uploads or analysis history.
+- The API spools request bodies in a scoped temporary file and closes uploaded file streams in a `finally` block after route handling. Normal request/error cleanup is covered; host-level disk lifecycle, process crashes, and platform log retention remain deployment concerns.
+- Analysis responses include `Cache-Control: no-store`. The report may contain dataset-derived category summaries, finding values, filenames, and code-reference snippets. Treat responses and user-downloaded reports as sensitive.
+- Uploaded `.py` and `.ipynb` code is statically parsed to find supported column references. It is never imported or executed; notebook markdown and output cells are ignored.
+- CSV validation rejects malformed structures and unsupported encodings. Notebook parsing rejects invalid JSON. API errors for invalid data are generic and do not echo raw file contents.
+- Filenames are reduced to a basename and are not used as filesystem paths.
 
-## Gemini and third-party data
+The byte, row, and cell caps reduce but do not eliminate memory/CPU amplification: parsing, profiling, and drift calculations allocate more memory than the source CSV, and work is synchronous. The upload timeout covers receipt of the body only; there is no hard CPU execution timeout for analysis. Concurrency and shape caps bound routine work but cannot guarantee availability under abuse.
 
-Gemini is optional and is called only by the backend when `GEMINI_API_KEY` is configured. The backend builds an allow-listed payload from the finding category, severity, and a coarse issue type. It does not send dataset values, column names, finding titles/details, uploaded code, or code snippets to Gemini.
+## Gemini and secrets
 
-The Gemini API key is sent to Google's API from the backend using the request header. It is not included in the frontend bundle or report. If Gemini is not configured or a request fails, DataPulse uses its deterministic local explanations and recommended actions.
+Gemini is disabled by default. `GEMINI_API_KEY` is absent from the sample `.env` and Render Blueprint. When deliberately enabled, configure a real key only as a protected Render environment variable. The backend sends only allow-listed category, severity, and coarse issue-type metadata; it does not send dataset values, column names, finding text, or uploaded source.
 
-## API access protections
+The API key is sent to Google's Gemini endpoint from the backend and is not included in reports or frontend code. Never put it in Vercel or a `NEXT_PUBLIC_*` variable. `NEXT_PUBLIC_DATAPULSE_API_URL` is intentionally public and should contain only the Render HTTPS URL.
 
-The current FastAPI application does **not** implement API authentication, authorization, or rate limiting. CORS restricts which browser origins may read responses; CORS is not authentication and does not prevent non-browser clients from calling the API.
+## Network and hosting
 
-Before public production exposure:
+- Use the HTTPS URL assigned by Render for the API and the HTTPS Vercel frontend URL. Render terminates inbound TLS at its load balancer and forwards to the service over HTTP; the service must bind to `0.0.0.0` and `$PORT`.
+- Configure `DATAPULSE_CORS_ORIGINS` with the exact deployed Vercel origin. CORS controls browser response access; it does not authenticate callers or stop direct HTTP clients. Avoid broad origins.
+- Do not enable trust in arbitrary forwarded headers. If a future feature uses client IPs, first establish the hosting proxy's documented header and trusted-proxy ranges.
+- There is no authentication or gateway-level rate limiter; the in-process budget is the only API rate limit. Do not imply that Vercel protects the Render API: the browser calls Render directly.
+- FastAPI's `/docs` and `/openapi.json` are enabled by default; they expose the API schema, not uploaded data. Disable them only if they are not useful for the deployed MVP.
 
-1. Put the API behind TLS and an authenticated access layer appropriate to the deployment.
-2. Add rate limiting and abuse controls at the gateway or service layer.
-3. Keep the API reachable only from intended networks where feasible; configure exact CORS origins.
-4. Enforce request-size limits at the reverse proxy/load balancer as well as in the application.
-5. Use protected secret storage for `GEMINI_API_KEY`; do not expose it through `NEXT_PUBLIC_*` variables.
-6. Review temporary-file permissions, disk capacity, lifecycle, backups, and host-level logging for the chosen runtime.
-7. Avoid logging request bodies, dataset content, code, API keys, or full reports; use access controls and retention policies for any operational logs.
-8. Use a restrictive deployment policy for outbound requests if external Gemini access is not intended.
+## Failures and operations
 
-## Error handling and logging
+Unexpected analysis errors return a generic `500` message; logs record the exception class rather than its message or file content. Invalid uploads receive generic validation details. Analysis is synchronous and not persisted: a service restart or request failure interrupts the job, and the visitor must upload again.
 
-The API returns generic messages for unexpected analysis failures rather than returning engine exception details. Its unexpected-analysis log records the exception type, not the exception message or uploaded contents. Upload stream cleanup is attempted after request handling; if closing fails, the API logs a warning.
-
-See [API](API.md) for request limits and status codes, and [Environment](ENVIRONMENT.md) for safe key configuration.
+Monitor Render memory, CPU, temporary disk, request status, and restart events. Do not log request bodies, dataset values, code, API keys, or full reports. Reassess the limits before increasing upload size, concurrency, rate budget, or instance count.

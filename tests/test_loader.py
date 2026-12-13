@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
+import datapulse.loader as loader_module
 from datapulse.loader import (
     DataLoadError,
+    DataLoadLimitError,
     load_code,
     load_code_details,
     load_csv,
@@ -102,6 +104,73 @@ def test_load_csv_rejects_malformed_and_too_wide_csv():
     wide = io.StringIO("c1,c2,c3,c4\n1,2,3,4\n")
     with pytest.raises(DataLoadError, match="exceeds"):
         load_csv(wide, max_columns=3)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "a,b,c\n",
+        "a,b\n1,2,3\n",
+    ],
+)
+def test_load_csv_rejects_overwide_records_before_csv_reader(
+    monkeypatch: pytest.MonkeyPatch,
+    content: str,
+):
+    def unexpected_reader(*_args, **_kwargs):
+        pytest.fail("csv.reader must not materialize an over-wide record")
+
+    monkeypatch.setattr(loader_module.csv, "reader", unexpected_reader)
+
+    with pytest.raises(DataLoadError, match="maximum supported 2 columns"):
+        load_csv(io.StringIO(content), max_columns=2)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "," * 1_100_000,
+        "value\n" + "," * 1_100_000,
+    ],
+)
+def test_load_csv_stops_delimiter_heavy_records_before_csv_reader(
+    monkeypatch: pytest.MonkeyPatch,
+    content: str,
+):
+    def unexpected_reader(*_args, **_kwargs):
+        pytest.fail("csv.reader must not allocate millions of fields")
+
+    monkeypatch.setattr(loader_module.csv, "reader", unexpected_reader)
+
+    with pytest.raises(DataLoadError, match="maximum supported 500 columns"):
+        load_csv(io.StringIO(content))
+
+
+def test_load_csv_preserves_quoted_fields_at_column_limit():
+    headers = [f"column_{index}" for index in range(500)]
+    values = [str(index) for index in range(500)]
+    values[0] = '"left, right"'
+    values[-1] = '"say ""hello""\ncontinued"'
+    csv_text = ",".join(headers) + "\n" + ",".join(values) + "\n"
+
+    df = load_csv(io.StringIO(csv_text))
+
+    assert df.shape == (1, 500)
+    assert df.loc[0, "column_0"] == "left, right"
+    assert df.loc[0, "column_499"] == 'say "hello"\ncontinued'
+
+
+def test_load_csv_enforces_row_and_cell_limits_before_dataframe_creation():
+    csv_text = "id,name\n1,Alice\n2,Bob\n"
+
+    with pytest.raises(DataLoadLimitError, match="row or cell limit"):
+        load_csv(io.StringIO(csv_text), max_rows=1)
+
+    with pytest.raises(DataLoadLimitError, match="row or cell limit"):
+        load_csv(io.StringIO(csv_text), max_cells=3)
+
+    df = load_csv(io.StringIO(csv_text), max_rows=2, max_cells=4)
+    assert df.shape == (2, 2)
 
 
 def test_load_code_python_script_preserves_lines_and_does_not_execute(tmp_path):

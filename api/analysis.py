@@ -8,7 +8,7 @@ from typing import Any
 from datapulse.drift import detect_drift
 from datapulse.explain import explain
 from datapulse.impact import trace_impact
-from datapulse.loader import load_code_details, load_csv
+from datapulse.loader import MAX_CSV_CELLS, MAX_CSV_ROWS, load_code_details, load_csv
 from datapulse.profiler import profile_dataframe
 from datapulse.quality import compare_quality
 from datapulse.report import build_report, generate_markdown_report
@@ -38,6 +38,9 @@ def analyze_datasets(
     older_csv: Any,
     newer_csv: Any,
     code_file: Any | None = None,
+    *,
+    max_csv_rows: int = MAX_CSV_ROWS,
+    max_csv_cells: int = MAX_CSV_CELLS,
 ) -> AnalysisResult:
     """Load, compare, score, explain, and report on two CSV dataset versions.
 
@@ -48,8 +51,16 @@ def analyze_datasets(
     older_name = _source_name(older_csv, "older_dataset.csv")
     newer_name = _source_name(newer_csv, "newer_dataset.csv")
 
-    older_dataframe = load_csv(older_csv)
-    newer_dataframe = load_csv(newer_csv)
+    older_dataframe = load_csv(
+        older_csv,
+        max_rows=max_csv_rows,
+        max_cells=max_csv_cells,
+    )
+    newer_dataframe = load_csv(
+        newer_csv,
+        max_rows=max_csv_rows,
+        max_cells=max_csv_cells,
+    )
 
     older_profile = profile_dataframe(older_dataframe)
     newer_profile = profile_dataframe(newer_dataframe)

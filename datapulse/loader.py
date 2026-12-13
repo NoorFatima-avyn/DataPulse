@@ -11,12 +11,18 @@ from typing import Any
 import pandas as pd
 
 MAX_CSV_COLUMNS = 500
+MAX_CSV_ROWS = 100_000
+MAX_CSV_CELLS = 500_000
 MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024  # 100 MB
 SUPPORTED_CODE_EXTENSIONS = {".py", ".ipynb"}
 
 
 class DataLoadError(ValueError):
     """User-facing validation error raised when an input file cannot be loaded."""
+
+
+class DataLoadLimitError(DataLoadError):
+    """Raised when a valid input exceeds configured analysis limits."""
 
 
 @dataclass(frozen=True)
@@ -119,8 +125,72 @@ def _ensure_unique_columns(df: pd.DataFrame) -> pd.DataFrame:
     return result
 
 
-def _validate_csv_structure(text: str, max_columns: int) -> None:
+def _validate_csv_column_count(text: str, max_columns: int) -> None:
+    """Reject over-wide records before csv.reader allocates their field lists."""
+    column_count = 1
+    field_start = True
+    in_quotes = False
+    after_quote = False
+    index = 0
+
+    while index < len(text):
+        char = text[index]
+
+        if in_quotes:
+            if char == '"':
+                if index + 1 < len(text) and text[index + 1] == '"':
+                    index += 2
+                    continue
+                in_quotes = False
+                after_quote = True
+            index += 1
+            continue
+
+        if after_quote:
+            if char == ",":
+                column_count += 1
+                if column_count > max_columns:
+                    raise DataLoadError(
+                        f"CSV record exceeds the maximum supported {max_columns} columns."
+                    )
+                field_start = True
+                after_quote = False
+            elif char in "\r\n":
+                column_count = 1
+                field_start = True
+                after_quote = False
+            else:
+                after_quote = False
+                field_start = False
+            index += 1
+            continue
+
+        if char == ",":
+            column_count += 1
+            if column_count > max_columns:
+                raise DataLoadError(
+                    f"CSV record exceeds the maximum supported {max_columns} columns."
+                )
+            field_start = True
+        elif char in "\r\n":
+            column_count = 1
+            field_start = True
+        elif char == '"' and field_start:
+            in_quotes = True
+            field_start = False
+        else:
+            field_start = False
+        index += 1
+
+
+def _validate_csv_structure(
+    text: str,
+    max_columns: int,
+    max_rows: int,
+    max_cells: int,
+) -> None:
     """Validate header presence, column limit, and consistent row widths."""
+    _validate_csv_column_count(text, max_columns)
     reader = csv.reader(io.StringIO(text))
     try:
         header = next(reader, None)
@@ -135,13 +205,18 @@ def _validate_csv_structure(text: str, max_columns: int) -> None:
         )
 
     expected_cols = len(header)
+    row_count = 0
     try:
         for row_num, row in enumerate(reader, start=2):
             if not row:
                 continue
+            row_count += 1
+            if row_count > max_rows or row_count * expected_cols > max_cells:
+                raise DataLoadLimitError("CSV exceeds the configured row or cell limit.")
             if len(row) != expected_cols:
                 raise DataLoadError(
-                    f"Malformed CSV content: row {row_num} has {len(row)} columns, expected {expected_cols}."
+                    f"Malformed CSV content: row {row_num} has {len(row)} columns, "
+                    f"expected {expected_cols}."
                 )
     except csv.Error as exc:
         raise DataLoadError(f"Malformed CSV content: {exc}") from exc
@@ -152,17 +227,27 @@ def load_csv(
     *,
     max_columns: int = MAX_CSV_COLUMNS,
     max_bytes: int = MAX_FILE_SIZE_BYTES,
+    max_rows: int = MAX_CSV_ROWS,
+    max_cells: int = MAX_CSV_CELLS,
 ) -> pd.DataFrame:
     """Read and validate a CSV from a path or file-like object (such as a Streamlit upload).
 
     Handles UTF-8 / UTF-8-SIG encoding, empty files, malformed CSVs, duplicate headers,
-    and excessively wide tables with clear DataLoadError messages.
+    and configured size/shape limits.
     """
+    if max_rows < 1 or max_cells < 1:
+        raise ValueError("CSV row and cell limits must be positive.")
+
     text = _read_text(file, max_bytes=max_bytes, label="CSV file")
     if not text.strip():
         raise DataLoadError("The CSV file is empty.")
 
-    _validate_csv_structure(text, max_columns=max_columns)
+    _validate_csv_structure(
+        text,
+        max_columns=max_columns,
+        max_rows=max_rows,
+        max_cells=max_cells,
+    )
 
     try:
         df = pd.read_csv(io.StringIO(text), index_col=False)

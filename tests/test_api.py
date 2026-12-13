@@ -4,6 +4,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -62,19 +65,29 @@ def _assert_real_analysis_receives(
 ) -> list[bool]:
     received: list[bool] = []
 
-    def inspect_inputs(old_csv: Any, new_csv: Any, code_file: Any = None) -> AnalysisResult:
+    def inspect_inputs(
+        old_csv: Any,
+        new_csv: Any,
+        code_file: Any = None,
+        **limits: Any,
+    ) -> AnalysisResult:
         assert old_csv.read() == old_content
         assert new_csv.read() == new_content
         old_csv.seek(0)
         new_csv.seek(0)
         received.append(True)
-        return real_analyze_datasets(old_csv, new_csv, code_file)
+        return real_analyze_datasets(old_csv, new_csv, code_file, **limits)
 
     monkeypatch.setattr("api.main.analyze_datasets", inspect_inputs)
     return received
 
 
-def _post_without_content_length(app: Any, chunks: list[bytes]) -> tuple[int, bytes]:
+def _post_without_content_length(
+    app: Any,
+    chunks: list[bytes],
+    *,
+    receive_delay: float = 0,
+) -> tuple[int, bytes]:
     async def invoke() -> tuple[int, bytes]:
         incoming = [
             {
@@ -89,6 +102,8 @@ def _post_without_content_length(app: Any, chunks: list[bytes]) -> tuple[int, by
         sent: list[dict[str, Any]] = []
 
         async def receive() -> dict[str, Any]:
+            if receive_delay:
+                await asyncio.sleep(receive_delay)
             if incoming:
                 return incoming.pop(0)
             return {"type": "http.disconnect"}
@@ -133,7 +148,12 @@ def test_health_endpoint_returns_running_status():
 def test_analyze_returns_structured_report_and_markdown(monkeypatch: pytest.MonkeyPatch):
     seen: list[tuple[str, str, Any]] = []
 
-    def fake_analyze(old_csv: Any, new_csv: Any, code_file: Any = None) -> AnalysisResult:
+    def fake_analyze(
+        old_csv: Any,
+        new_csv: Any,
+        code_file: Any = None,
+        **_limits: Any,
+    ) -> AnalysisResult:
         seen.append((old_csv.name, new_csv.name, code_file))
         assert old_csv.read() == b"id,value\n1,10\n"
         assert new_csv.read() == b"id,value\n1,11\n"
@@ -252,7 +272,12 @@ def test_optional_code_file_is_passed_with_sanitized_filename(
 ):
     code_names: list[str] = []
 
-    def fake_analyze(_old_csv: Any, _new_csv: Any, code_file: Any = None) -> AnalysisResult:
+    def fake_analyze(
+        _old_csv: Any,
+        _new_csv: Any,
+        code_file: Any = None,
+        **_limits: Any,
+    ) -> AnalysisResult:
         assert code_file is not None
         code_names.append(code_file.name)
         assert code_file.read() == b"df = load_csv('new.csv')\nselected = df['value']\n"
@@ -621,3 +646,206 @@ def test_header_only_csv_datasets_return_a_valid_empty_profile():
     report = response.json()["report"]
     assert report["datasets"]["old"]["row_count"] == 0
     assert report["datasets"]["new"]["row_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "old_content"),
+    [
+        ("DATAPULSE_MAX_CSV_ROWS", "1", b"id,value\n1,10\n2,20\n"),
+        ("DATAPULSE_MAX_CSV_CELLS", "1", b"id,value\n1,10\n"),
+    ],
+)
+def test_configured_csv_shape_limits_return_generic_413(
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+    value: str,
+    old_content: bytes,
+):
+    monkeypatch.setenv(setting, value)
+    response = TestClient(create_app()).post(
+        ANALYZE_PATH,
+        files=_files(old_content=old_content),
+    )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == "CSV exceeds the configured analysis limits."
+    assert response.headers["cache-control"] == "no-store"
+    assert "10" not in response.text
+
+
+@pytest.mark.parametrize(
+    "old_content",
+    [
+        b"," * 1_100_000,
+        b"value\n" + b"," * 1_100_000,
+    ],
+)
+def test_overwide_csv_records_are_rejected_and_release_resources(
+    monkeypatch: pytest.MonkeyPatch,
+    old_content: bytes,
+):
+    monkeypatch.setenv("DATAPULSE_MAX_CONCURRENT_ANALYSES", "1")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    created: list[Any] = []
+    original = api_main.tempfile.SpooledTemporaryFile
+
+    def tracked_spool(*args: Any, **kwargs: Any) -> Any:
+        spool = original(*args, **kwargs)
+        created.append(spool)
+        return spool
+
+    monkeypatch.setattr(api_main.tempfile, "SpooledTemporaryFile", tracked_spool)
+    client = TestClient(create_app())
+
+    response = client.post(
+        ANALYZE_PATH,
+        files=_files(old_content=old_content),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"].startswith("Uploaded file content is invalid.")
+    assert b"," * 100 not in response.content
+    assert created and all(spool.closed for spool in created)
+
+    valid_response = client.post(ANALYZE_PATH, files=_files())
+
+    assert valid_response.status_code == 200
+    assert all(spool.closed for spool in created)
+
+
+def test_instance_rate_limit_returns_429_and_does_not_trust_forwarded_ip(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("DATAPULSE_RATE_LIMIT_REQUESTS", "2")
+    monkeypatch.setenv("DATAPULSE_RATE_LIMIT_WINDOW_SECONDS", "60")
+    monkeypatch.setattr("api.main.analyze_datasets", lambda *_args, **_kwargs: _result())
+    client = TestClient(create_app())
+
+    first = client.post(ANALYZE_PATH, files=_files(), headers={"X-Forwarded-For": "192.0.2.1"})
+    second = client.post(ANALYZE_PATH, files=_files(), headers={"X-Forwarded-For": "198.51.100.2"})
+    limited = client.post(ANALYZE_PATH, files=_files(), headers={"X-Forwarded-For": "203.0.113.3"})
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert limited.status_code == 429
+    assert 1 <= int(limited.headers["retry-after"]) <= 60
+    assert limited.headers["cache-control"] == "no-store"
+
+
+def test_backend_limits_are_environment_configurable_and_validated(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("DATAPULSE_MAX_UPLOAD_BYTES", "1048576")
+    monkeypatch.setenv("DATAPULSE_MAX_CSV_ROWS", "2000")
+    monkeypatch.setenv("DATAPULSE_MAX_CSV_CELLS", "8000")
+    monkeypatch.setenv("DATAPULSE_RATE_LIMIT_REQUESTS", "12")
+    monkeypatch.setenv("DATAPULSE_RATE_LIMIT_WINDOW_SECONDS", "90")
+    monkeypatch.setenv("DATAPULSE_MAX_CONCURRENT_ANALYSES", "2")
+    monkeypatch.setenv("DATAPULSE_UPLOAD_TIMEOUT_SECONDS", "180")
+
+    settings = api_main._settings_from_env()
+
+    assert settings.max_upload_bytes == 1024 * 1024
+    assert settings.max_csv_rows == 2000
+    assert settings.max_csv_cells == 8000
+    assert settings.rate_limit_requests == 12
+    assert settings.rate_limit_window_seconds == 90
+    assert settings.max_concurrent_analyses == 2
+    assert settings.upload_timeout_seconds == 180
+
+
+def test_invalid_backend_limit_fails_app_creation(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DATAPULSE_MAX_CONCURRENT_ANALYSES", "0")
+
+    with pytest.raises(RuntimeError, match="DATAPULSE_MAX_CONCURRENT_ANALYSES"):
+        create_app()
+
+
+def test_concurrent_analysis_limit_returns_503_and_releases_slot(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("DATAPULSE_MAX_CONCURRENT_ANALYSES", "1")
+    entered_analysis = threading.Event()
+    release_analysis = threading.Event()
+
+    def wait_for_release(*_args: Any, **_kwargs: Any) -> AnalysisResult:
+        entered_analysis.set()
+        release_analysis.wait(timeout=5)
+        return _result()
+
+    monkeypatch.setattr("api.main.analyze_datasets", wait_for_release)
+    app = create_app()
+    first_client = TestClient(app)
+    second_client = TestClient(app)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first_request = executor.submit(first_client.post, ANALYZE_PATH, files=_files())
+        try:
+            assert entered_analysis.wait(timeout=2)
+            busy = second_client.post(ANALYZE_PATH, files=_files())
+        finally:
+            release_analysis.set()
+
+        first_response = first_request.result(timeout=5)
+
+    assert busy.status_code == 503
+    assert busy.headers["retry-after"] == "1"
+    assert first_response.status_code == 200
+
+    after_release = second_client.post(ANALYZE_PATH, files=_files())
+    assert after_release.status_code == 200
+
+
+def test_upload_timeout_returns_408_and_closes_request_spool(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    settings = replace(api_main._settings_from_env(), upload_timeout_seconds=0.01)
+    created: list[Any] = []
+    original = api_main.tempfile.SpooledTemporaryFile
+
+    def tracked_spool(*args: Any, **kwargs: Any) -> Any:
+        spool = original(*args, **kwargs)
+        created.append(spool)
+        return spool
+
+    monkeypatch.setattr(api_main.tempfile, "SpooledTemporaryFile", tracked_spool)
+    middleware = api_main._RequestBodyLimitMiddleware(
+        lambda *_args: pytest.fail("downstream app must not run after upload timeout"),
+        settings=settings,
+    )
+    status_code, response_body = _post_without_content_length(
+        middleware,
+        [b"multipart body"],
+        receive_delay=0.05,
+    )
+
+    assert status_code == 408
+    assert json.loads(response_body)["detail"] == "Upload did not complete before the timeout."
+    assert created and all(spool.closed for spool in created)
+
+
+def test_malformed_multipart_upload_returns_generic_error_and_closes_spools(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    created: list[Any] = []
+    original = api_main.tempfile.SpooledTemporaryFile
+
+    def tracked_spool(*args: Any, **kwargs: Any) -> Any:
+        spool = original(*args, **kwargs)
+        created.append(spool)
+        return spool
+
+    monkeypatch.setattr(api_main.tempfile, "SpooledTemporaryFile", tracked_spool)
+    response = TestClient(create_app()).post(
+        ANALYZE_PATH,
+        content=(
+            b'--broken\r\nContent-Disposition: form-data; name="old_csv"; filename="old.csv"\r\n'
+            b"Content-Type: text/csv\r\n\r\nid,value\n1,10\n--broken"
+        ),
+        headers={"Content-Type": "multipart/form-data; boundary=broken"},
+    )
+
+    assert response.status_code in {400, 422}
+    assert response.headers["cache-control"] == "no-store"
+    assert created and all(spool.closed for spool in created)
+    assert "id,value" not in response.text

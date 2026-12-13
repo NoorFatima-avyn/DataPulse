@@ -1,51 +1,69 @@
 # Environment configuration
 
-DataPulse has backend-only configuration for the API, upload limits, and optional Gemini explanations, plus one public frontend setting for the API URL.
+The public MVP has no login or user-specific settings. FastAPI reads resource limits and CORS configuration when the app is created; invalid limit values prevent startup. Gemini configuration is read by the analysis flow from the backend environment.
 
-## Backend
+## Backend variables
 
-From the repository root, copy `.env.example` to `.env`. The example values are safe placeholders:
+`.env.example` contains local defaults and no Gemini key. Copy it to `.env` for local development. Render receives configuration through the service environment and the root `render.yaml` Blueprint.
 
-```dotenv
-GEMINI_API_KEY=your_key_here
-GEMINI_MODEL=gemini-2.0-flash
-DATAPULSE_CORS_ORIGINS=http://localhost:3000
-DATAPULSE_MAX_UPLOAD_BYTES=20971520
-```
+| Variable | Default | Valid range / use |
+|---|---:|---|
+| `DATAPULSE_CORS_ORIGINS` | `http://localhost:3000` | Comma-separated, exact browser origins. In Render, set the actual Vercel HTTPS origin. |
+| `DATAPULSE_MAX_UPLOAD_BYTES` | `20971520` (20 MiB) | 1–20,971,520 bytes for the complete multipart request, including overhead and all files. |
+| `DATAPULSE_MAX_CSV_ROWS` | `100000` | 1–1,000,000 data rows per CSV; header excluded. |
+| `DATAPULSE_MAX_CSV_CELLS` | `500000` | 1–2,000,000 data cells per CSV (`data rows × columns`); header excluded. |
+| `DATAPULSE_RATE_LIMIT_REQUESTS` | `30` | 1–600 analysis requests allowed per rolling window per process. |
+| `DATAPULSE_RATE_LIMIT_WINDOW_SECONDS` | `60` | 1–3,600 seconds. |
+| `DATAPULSE_MAX_CONCURRENT_ANALYSES` | `1` | 1–4 simultaneous analysis requests per process, including request-body receipt. |
+| `DATAPULSE_UPLOAD_TIMEOUT_SECONDS` | `120` | 1–600 seconds to receive the complete request body. It does not kill synchronous analysis work. |
+| `GEMINI_API_KEY` | Unset | Optional backend secret. If unset or blank, deterministic explanations are used and Gemini is not called. |
+| `GEMINI_MODEL` | `gemini-2.0-flash` | Optional backend setting used only when a non-empty key is configured. |
 
-| Variable | Required | Default / example | Purpose |
-|---|---:|---|---|
-| `GEMINI_API_KEY` | No | Unset | Enables optional Gemini explanations when a valid key is provided. Keep this secret and only configure it on the backend. |
-| `GEMINI_MODEL` | No | `gemini-2.0-flash` | Gemini model name used by the backend when a key is configured. A blank value uses the default. |
-| `DATAPULSE_CORS_ORIGINS` | No | `http://localhost:3000` | Comma-separated browser origins allowed by FastAPI CORS. |
-| `DATAPULSE_MAX_UPLOAD_BYTES` | No | `20971520` (20 MiB) | Maximum total multipart request size. Valid values are 1 through 104857600 bytes (100 MiB). |
+The existing loader limit of 500 columns also applies. The default complete-request cap is more restrictive than the loader's 100 MiB standalone file ceiling. Keep the Render limits at their defaults until actual workload and instance memory have been measured.
 
-`GEMINI_API_KEY` is optional: without it, the deterministic local explanation and action generation remains active. Gemini uses a 10-second request timeout; failures fall back to the local explanation. The key must never be added to a frontend variable, committed, or included in client-side code.
+The rate limit is a process-wide in-memory sliding window, not a per-user or per-IP quota. All anonymous visitors share it. It resets on restart and is not coordinated across processes/instances. DataPulse deliberately does not derive caller identity from `X-Forwarded-For`.
 
-The API reads CORS origins when `api.main` creates its FastAPI app, and reads the request-size setting while handling requests. Load `.env` before importing the app:
+## Local backend
+
+Copy `.env.example` to `.env`, then start from the repository root:
 
 ```powershell
 uvicorn api.main:app --reload --env-file .env
 ```
 
-`datapulse.explain` also calls `load_dotenv` for optional Gemini configuration. The API command above makes all backend settings available before application initialization.
+Uvicorn loads the environment file before importing `api.main`; this matters because CORS and limit values are read when the FastAPI app is created. Leave `GEMINI_API_KEY` unset or blank to keep Gemini disabled.
 
-## Frontend
+## Render backend
 
-From `frontend/`, copy `.env.example` to `.env.local`:
+The root `render.yaml` defines:
 
-```dotenv
-NEXT_PUBLIC_DATAPULSE_API_URL=http://localhost:8000
-```
+- Python runtime, selected by the root `.python-version` (`3.12`, matching CI).
+- Build command: `pip install -r requirements.txt`.
+- One instance and one worker; start command: `uvicorn api.main:app --host 0.0.0.0 --port $PORT --workers 1`.
+- Health check: `/api/v1/healthz`.
+- Conservative limits listed above.
 
-`NEXT_PUBLIC_DATAPULSE_API_URL` is intentionally exposed to the browser. It must contain only the API base URL, never credentials, keys, or other secrets. Restart the Next.js development server after changing it.
+When Render prompts for `DATAPULSE_CORS_ORIGINS`, enter the actual HTTPS origin assigned to the deployed Vercel project. No hosting URL is prefilled or assumed. To enable Gemini, add `GEMINI_API_KEY` as a protected Render secret only; the key is intentionally absent from the sample environment and Render Blueprint.
 
-The backend's `DATAPULSE_CORS_ORIGINS` must include the exact origin serving the frontend. For the default local development setup, that is `http://localhost:3000`.
+The Blueprint sets one Render instance and one Uvicorn worker. The rate and concurrency controls are process-local and do not coordinate if the service is scaled out or the worker count is raised.
 
-## Public and secret values
+## Frontend and Vercel
 
-- **Backend secrets:** `GEMINI_API_KEY` and any deployment credentials. Store them in a secret manager or protected server environment for deployment.
-- **Public frontend configuration:** `NEXT_PUBLIC_DATAPULSE_API_URL`. Next.js exposes variables with the `NEXT_PUBLIC_` prefix to browser code.
-- **Non-secret backend settings:** CORS origins, upload-size limit, and Gemini model selection. Configure these server-side; do not put them in the frontend `.env.local`.
+For local development, copy `frontend/.env.example` to `frontend/.env.local`. It points to localhost only.
 
-Do not commit `.env` or `.env.local`. Start from the checked-in `.env.example` files, which contain placeholders only.
+For Vercel:
+
+1. Select the repository and set **Root Directory** to `frontend`.
+2. Select Node.js 22, use `npm ci` for installation and `npm run build` for the build command.
+3. After the Render service is created, configure `NEXT_PUBLIC_DATAPULSE_API_URL` to the actual HTTPS URL Render assigned to it. Set it in each Vercel environment where the frontend is built.
+4. Redeploy after changing it: Next.js embeds `NEXT_PUBLIC_*` values into browser code at build time.
+
+The first Vercel build can be deployed before setting the API URL; the application needs it only when the user submits a dataset. This allows you to obtain the real Vercel origin before creating the Render Blueprint and setting `DATAPULSE_CORS_ORIGINS`.
+
+`NEXT_PUBLIC_DATAPULSE_API_URL` is intentionally public and must contain only the backend URL, never credentials or keys. Do not set `GEMINI_API_KEY` in Vercel or under any `NEXT_PUBLIC_*` name.
+
+## Secret handling
+
+- Keep Gemini and deployment secrets exclusively in Render's backend environment or a protected secret manager.
+- The frontend API URL is public configuration, not a secret.
+- Do not commit `.env` or `.env.local`; the checked-in examples contain no real credentials.

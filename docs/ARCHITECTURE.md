@@ -1,6 +1,6 @@
 # DataPulse architecture
 
-DataPulse consists of a Next.js browser application, a FastAPI upload/report API, and the existing Python analysis engine. The frontend calls FastAPI directly; Next.js does not proxy uploads through an application route.
+The public MVP consists of a Next.js browser application on Vercel, a single-instance FastAPI service on Render, and the existing Python analysis engine. There are no accounts, login flow, user database, persistent uploads, or job queue. The frontend calls FastAPI directly; Next.js does not proxy uploads through an application route.
 
 ## Components
 
@@ -17,7 +17,9 @@ The browser renders the returned report and creates JSON/Markdown downloads from
 - `GET /api/v1/healthz` for a simple health check.
 - `POST /api/v1/analyze` for the two CSV files and optional code file.
 
-The API validates filename extensions and upload sizes, applies configured CORS, passes seekable uploads to the analysis function, maps loader errors to client responses, and closes uploaded temporary streams after the request. The API returns a JSON object containing the structured report and its Markdown rendering.
+The API validates filename extensions and configured byte/row/cell limits, applies configured CORS, rate-limits analysis requests with a process-local sliding window, and admits only the configured number of concurrent requests. It bounds the time spent receiving the complete request body, maps loader errors to generic client responses, marks analysis responses `Cache-Control: no-store`, and closes uploaded temporary streams after the request. It returns a JSON object containing the structured report and its Markdown rendering.
+
+The rate limit is a shared per-process budget, not an IP or user quota. Render forwards inbound requests through its load balancer; DataPulse does not infer a client identity from `X-Forwarded-For`. A restart resets the in-memory counter, and multiple workers or instances have separate counters. The configured concurrency limit applies to one process.
 
 `api/analysis.py` is the orchestration layer. It loads the datasets, creates profiles, runs the finding engines, optionally traces uploaded code, adds explanations, calculates health, and builds both report forms. It contains orchestration only; the engine logic remains in `datapulse/`.
 
@@ -39,8 +41,8 @@ The API validates filename extensions and upload sizes, applies configured CORS,
 ## Analysis and report flow
 
 1. The browser sends `old_csv`, `new_csv`, and optionally `code_file` as multipart form fields.
-2. FastAPI checks request size and filename extensions, then passes the file streams to `api.analysis.analyze_datasets`.
-3. `loader.py` validates and loads the CSVs. `profiler.py` computes their profiles.
+2. FastAPI applies the instance-wide rate and concurrency guards, enforces the request-body cap and body-receive timeout, and validates filename extensions.
+3. `api.analysis.analyze_datasets` passes configured per-CSV row/cell caps to `loader.py`, which validates and loads the CSVs. `profiler.py` computes their profiles.
 4. `schema_diff.compare_schema`, `quality.compare_quality`, and `drift.detect_drift` generate findings.
 5. If code was supplied, `loader.py` extracts Python source and `impact.trace_impact` uses AST analysis to attach references. Uploaded code is not executed.
 6. `explain.explain` supplies deterministic plain-language content and may replace explanations using Gemini if configured and reachable. Recommended actions remain generated locally.
@@ -57,6 +59,12 @@ The current scoring engine starts at 100 and applies weights of 15, 5, and 1 for
 ## Optional Gemini flow
 
 Gemini is configured on the backend only. If `GEMINI_API_KEY` is absent, blank, or the request fails, deterministic explanations remain available. When Gemini is used, the request contains only the finding category, severity, and a coarse issue type. It does not include dataset values, column names, titles/details, or uploaded source snippets. See [Environment](ENVIRONMENT.md) and [Security](SECURITY.md).
+
+## Deployment
+
+The root `render.yaml` declares the Render Python web service, one instance and one Uvicorn worker, start command, health check, and conservative default limits. The root `.python-version` selects Python 3.12, matching CI. For Vercel, set the project root to `frontend`, install with `npm ci`, build with `npm run build`, and configure `NEXT_PUBLIC_DATAPULSE_API_URL` to the actual HTTPS URL Render assigns. The Vercel production origin must be set in Render's `DATAPULSE_CORS_ORIGINS`.
+
+The analysis work is synchronous in the API process. Request-body timeout and input/concurrency limits bound normal work, but there is no hard CPU timeout or durable job handling. A process restart interrupts an in-flight analysis; users can submit it again.
 
 ## Historical prototype files
 

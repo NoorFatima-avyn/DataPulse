@@ -5,8 +5,10 @@
 Closes #
 
 ## How was it tested?
-- [ ] `pytest` passes
-- [ ] Ran the Streamlit app on the sample data
+- [ ] `python -m pytest -v` passes
+- [ ] `ruff check .` passes
+- [ ] Frontend tests, lint, and production build pass (when frontend files changed)
+- [ ] Tested the relevant FastAPI/Next.js workflow (when applicable)
 - [ ] No secrets / API keys in the diff
 
 ## Reviewer

@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: datapulse-api
+    runtime: python
+    numInstances: 1
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn api.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /api/v1/healthz
+    envVars:
+      - key: DATAPULSE_CORS_ORIGINS
+        sync: false
+      - key: DATAPULSE_MAX_UPLOAD_BYTES
+        value: "20971520"
+      - key: DATAPULSE_MAX_CSV_ROWS
+        value: "100000"
+      - key: DATAPULSE_MAX_CSV_CELLS
+        value: "500000"
+      - key: DATAPULSE_RATE_LIMIT_REQUESTS
+        value: "30"
+      - key: DATAPULSE_RATE_LIMIT_WINDOW_SECONDS
+        value: "60"
+      - key: DATAPULSE_MAX_CONCURRENT_ANALYSES
+        value: "1"
+      - key: DATAPULSE_UPLOAD_TIMEOUT_SECONDS
+        value: "120"

@@ -1,5 +1,7 @@
 # Starter issues (create these on GitHub, assign, label `engine` / `ui` / `docs`)
 
+> **Historical planning document:** These starter issues record the original project backlog. Streamlit-related items describe the earlier prototype and are not instructions for the current application. See the [current README](../README.md) and [architecture](ARCHITECTURE.md).
+
 | # | Title | Owner | Label |
 |---|---|---|---|
 | 1 | Define `Finding` / `CodeReference` models and agree on severity rules | both | engine |

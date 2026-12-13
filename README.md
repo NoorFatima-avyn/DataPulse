@@ -68,8 +68,10 @@ sample_data/              Example datasets and consumer script
 tests/                    Python test suite
 frontend/tests/           Frontend component and API-client tests
 docs/                     Architecture, API, environment and security docs
-render.yaml               Render API Blueprint
-.python-version           Python 3.12 runtime for Render
+render.yaml               Legacy Render Blueprint (not used by the Vercel deployment)
+.python-version           Python 3.12 runtime for the FastAPI service
+vercel.json               Vercel Services roots and same-domain routing
+pyproject.toml            Ruff and pytest configuration
 requirements-prototype.txt Optional dependencies for the old Streamlit scaffold
 ```
 
@@ -77,7 +79,7 @@ The root `app.py` is a scaffold from the earlier Streamlit prototype; it is **no
 
 ## Prerequisites
 
-- Python 3.12 for the Render deployment (the version used in CI).
+- Python 3.12 for the Vercel backend (the version used in CI).
 - Node.js 22 and npm for the frontend CI/build.
 - Git.
 
@@ -126,7 +128,7 @@ Copy-Item .env.example .env.local
 npm run dev
 ```
 
-On macOS/Linux, use `cp .env.example .env.local` instead of `Copy-Item`. Open `http://localhost:3000`. The frontend environment file points the browser to the backend at `http://localhost:8000`; the backend's default CORS origin is `http://localhost:3000`.
+On macOS/Linux, use `cp .env.example .env.local` instead of `Copy-Item`. Open `http://localhost:3000`. The frontend environment file points local browser requests to the separately running backend at `http://localhost:8000`; FastAPI allows `http://localhost:3000` by default for local development. For Vercel Services, use `vercel dev` from the repository root to run the services together on one local origin.
 
 For API details and a direct upload example, see [API documentation](docs/API.md).
 
@@ -144,34 +146,22 @@ The repository includes `sample_data/customers_v1.csv`, `sample_data/customers_v
 - Dataset uploads must have a `.csv` filename and valid UTF-8/UTF-8-SIG CSV content.
 - Optional code uploads must have a `.py` or `.ipynb` filename.
 - CSV files support up to 500 columns.
-- The maximum multipart request is **20 MiB** including multipart overhead and all files. `DATAPULSE_MAX_UPLOAD_BYTES` can lower this limit.
+- The default maximum multipart request is **4 MiB**, including multipart overhead and all files, to stay below Vercel's 4.5 MB default function request-body limit.
+- Vercel's public-beta **20 MiB** request-body option is opt-in and plan-dependent. It requires `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1` and 4 GB Performance memory; only then set `DATAPULSE_MAX_UPLOAD_BYTES=20971520`.
 - Each CSV is limited by default to 100,000 data rows and 500,000 data cells (`rows × columns`). These are configurable backend limits.
-- The API accepts 30 analysis attempts per 60 seconds per running instance and processes one upload/analysis at a time by default. Excess requests receive HTTP 429; a busy instance responds with HTTP 503.
+- The API accepts 30 analysis attempts per 60 seconds per process and processes one upload/analysis at a time per process by default. Excess requests may receive HTTP 429; a busy process responds with HTTP 503. Vercel instances do not share these in-memory counters or slots, so these are not deployment-wide limits.
 - Uploads must complete within 120 seconds by default. This is a body-receive timeout; it is not a hard CPU timeout for synchronous analysis.
 
-All callers share the in-memory rate budget: the public MVP has **no login, account-level quotas, or per-user limits**. The counters reset on restart and are separate per process/instance. See [API documentation](docs/API.md) and [Environment configuration](docs/ENVIRONMENT.md) for the exact settings and ranges.
+Callers served by the same process share its in-memory rate budget: the public MVP has **no login, account-level quotas, or per-user limits**. Vercel instances do not share counters; they reset when a process is recycled. See [API documentation](docs/API.md) and [Environment configuration](docs/ENVIRONMENT.md) for the exact settings and ranges.
 
 ## Deploy
 
-### Vercel frontend
+Deploy through **one Vercel project**, connected to this GitHub repository, with the repository root as the project root and `phase-2-web-app` as the Production Branch. The root [vercel.json](vercel.json) declares two Vercel Services in the same deployment:
 
-Create a Vercel project from the same GitHub repository and set its **Root Directory** to `frontend`. Select Node.js 22, use `npm ci` for installation and `npm run build` for the build command (Framework Preset: Next.js). The initial frontend build does not require a backend URL; configure it after Render creates the service. Record the actual Vercel production origin.
+- The existing Next.js app at service root `frontend/`, with the `nextjs` framework.
+- The existing FastAPI app at service root `./`, with the `fastapi` framework, Python 3.12 from `.python-version`, and `api.main:app` as its entrypoint. Its dependencies come from root `requirements.txt`.
 
-### Render backend
-
-The repository includes [render.yaml](render.yaml), which defines the FastAPI service, required start command, health check, and conservative limits. Render uses the root [.python-version](.python-version) to select Python 3.12.
-
-1. Create a Render Blueprint from the GitHub repository and select the `datapulse-api` web service.
-2. When prompted, set `DATAPULSE_CORS_ORIGINS` to the exact HTTPS production origin assigned by Vercel. Do not enter a guessed URL or use a broad wildcard.
-3. Keep `GEMINI_API_KEY` unset to use deterministic explanations. To enable Gemini, add a real key only as a protected Render environment variable.
-4. Confirm Render's health check path is `/api/v1/healthz`. The Blueprint starts one Uvicorn worker with `uvicorn api.main:app --host 0.0.0.0 --port $PORT --workers 1`.
-
-The Render load balancer terminates inbound TLS; the service receives forwarded HTTP.
-The Blueprint pins one Render instance and one Uvicorn worker because rate and concurrency counters are process-local.
-
-After Render creates the service, set Vercel's `NEXT_PUBLIC_DATAPULSE_API_URL` to the actual HTTPS URL shown by Render and redeploy. This variable is public and is embedded in the frontend build. Do not invent or guess either hosting URL.
-
-Do not set `GEMINI_API_KEY` in Vercel or in any `NEXT_PUBLIC_*` variable. More details are in [Environment configuration](docs/ENVIRONMENT.md).
+The ordered service rewrites route `/api/*` to FastAPI and every other path to Next.js. The backend receives the original path, so `/api/v1/healthz` and `/api/v1/analyze` remain unchanged. The browser requests `/api/v1/analyze` on the current origin; no backend URL or production `NEXT_PUBLIC_DATAPULSE_API_URL` is needed. Vercel Services is currently **Beta**; confirm it is available in your Vercel dashboard before setup. See [Environment configuration](docs/ENVIRONMENT.md) for exact project settings, local workflows, and optional Gemini configuration.
 
 ## Testing and linting
 
@@ -195,8 +185,8 @@ npm run build
 - Uploaded Python and notebook code is parsed for column references; it is never executed.
 - The API processes data for the current request and closes its temporary upload streams after analysis. Responses are marked `Cache-Control: no-store`; the application does not provide persistent dataset storage.
 - Gemini is optional. When configured, the backend sends only allow-listed finding metadata (category, severity, and a coarse issue type), not dataset values, column names, or uploaded code.
-- `GEMINI_API_KEY` is a backend secret. `NEXT_PUBLIC_DATAPULSE_API_URL` is intentionally public and must not contain credentials.
-- The API is intentionally public without login. Its process-local rate limit is a shared service budget, not an account quota; a caller can consume capacity for other visitors. Limits are not shared across multiple processes or instances.
+- `GEMINI_API_KEY` is optional and backend code only; never expose it with a `NEXT_PUBLIC_*` variable. `NEXT_PUBLIC_DATAPULSE_API_URL` is for local development and is not required in production.
+- The API is intentionally public without login. Rate and concurrency controls are process-local, not global or per-user; limits are not shared across Vercel instances.
 - Upload and data-shape limits, concurrency, and upload timeout bound normal work, but do not provide a hard CPU kill or guaranteed fairness against abuse. Keep the configured limits conservative and monitor service resource use.
 
 Read [Security](docs/SECURITY.md) before deploying.

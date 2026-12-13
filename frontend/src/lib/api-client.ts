@@ -4,14 +4,15 @@ import {
   type AnalysisResponse,
 } from "@/lib/api-types";
 
+const ANALYZE_ENDPOINT = "/api/v1/analyze";
+
 function getApiUrl(): string {
+  if (process.env.NODE_ENV === "production") return ANALYZE_ENDPOINT;
+
   const configuredUrl = process.env.NEXT_PUBLIC_DATAPULSE_API_URL?.trim();
-  if (!configuredUrl) {
-    throw new Error(
-      "The backend URL is not configured. Set NEXT_PUBLIC_DATAPULSE_API_URL and restart the frontend.",
-    );
-  }
-  return configuredUrl.replace(/\/+$/, "");
+  return configuredUrl
+    ? new URL(ANALYZE_ENDPOINT, configuredUrl).toString()
+    : ANALYZE_ENDPOINT;
 }
 
 export async function analyzeDatasets(
@@ -23,7 +24,7 @@ export async function analyzeDatasets(
   formData.append("new_csv", files.newCsv);
   if (files.codeFile) formData.append("code_file", files.codeFile);
 
-  const response = await fetch(`${getApiUrl()}/api/v1/analyze`, {
+  const response = await fetch(getApiUrl(), {
     method: "POST",
     body: formData,
     cache: "no-store",

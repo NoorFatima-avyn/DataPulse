@@ -487,8 +487,8 @@ def _render_findings_section(title: str, items: list[dict[str, Any]], empty_msg:
 
     lines.extend(
         [
-            "| Severity | Column | Finding | Old | New | Details |",
-            "|---|---|---|---|---|---|",
+            "| Severity | Column | Finding | Old | New | Details | Explanation |",
+            "|---|---|---|---|---|---|---|",
         ]
     )
     for item in items:
@@ -498,7 +498,11 @@ def _render_findings_section(title: str, items: list[dict[str, Any]], empty_msg:
         old_val = _md_escape(_format_value(item.get("old_value")))
         new_val = _md_escape(_format_value(item.get("new_value")))
         detail = _md_escape(item.get("detail", ""))
-        lines.append(f"| {sev} | {_md_escape(col)} | {finding_title} | {old_val} | {new_val} | {detail} |")
+        explanation = _md_escape(item.get("explanation") or "")
+        lines.append(
+            f"| {sev} | {_md_escape(col)} | {finding_title} | {old_val} | {new_val} "
+            f"| {detail} | {explanation} |"
+        )
     lines.append("")
     return lines
 

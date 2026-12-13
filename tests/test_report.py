@@ -124,6 +124,25 @@ def test_single_side_profile_and_integer_score_override():
     assert "Added col \\| extra" in md
 
 
+def test_finding_explanation_is_in_markdown_and_json():
+    explanation = "Check the upstream process | then validate the changed data."
+    finding = Finding(
+        "quality",
+        Severity.WARNING,
+        "Missing values increased",
+        "Missing rate changed.",
+        column="age",
+        explanation=explanation,
+    )
+
+    parsed = json.loads(generate_json_report([finding]))
+    assert parsed["findings"]["quality"][0]["explanation"] == explanation
+
+    markdown = generate_markdown_report([finding])
+    assert "| Severity | Column | Finding | Old | New | Details | Explanation |" in markdown
+    assert "Check the upstream process \\| then validate the changed data." in markdown
+
+
 def test_nan_infinity_and_numpy_pandas_types_serialized_safely():
     finding = Finding(
         category="drift",

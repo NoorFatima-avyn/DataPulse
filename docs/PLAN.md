@@ -1,5 +1,7 @@
 # Team Plan
 
+> **Historical planning document:** This plan describes the original project build. References to Streamlit, `app.py`, planned work, or demo tasks are historical and are not current setup or product instructions. See the [current README](../README.md) and [architecture](ARCHITECTURE.md).
+
 ## Judging criteria -> what we build for it
 | Criterion | Marks | Our focus |
 |---|---|---|

@@ -1,5 +1,6 @@
 """Structural comparison of two dataframes."""
 import pandas as pd
+
 from .models import Finding
 
 

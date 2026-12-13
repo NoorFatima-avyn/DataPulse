@@ -36,7 +36,7 @@ Most data-validation tools report *that* data changed. DataPulse connects the ch
 *(Tick these off as features land on `main`.)*
 
 ## Technology Stack
-Python 3.10+, pandas, NumPy, Streamlit, Plotly, `ast` (standard library), optional Google Gemini API via REST, pytest.
+Python 3.10+, pandas, NumPy, SciPy, Streamlit, Plotly, `ast` (standard library), optional Google Gemini API via REST, pytest, Ruff.
 
 ## Architecture
 ```
@@ -53,15 +53,19 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 git clone https://github.com/<org-or-user>/datapulse.git
 cd datapulse
 python -m venv .venv
-# Windows: .venv\Scripts\activate     macOS/Linux: source .venv/bin/activate
+# Windows (CMD): .venv\Scripts\activate
+# Windows (PowerShell): .venv\Scripts\Activate.ps1
+# macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
+pip install -r requirements-dev.txt   # optional: needed for pytest and ruff
 
 # optional: AI explanations
 cp .env.example .env        # then add your own GEMINI_API_KEY
 
 python sample_data/make_samples.py   # creates demo CSVs + a consumer script
 streamlit run app.py
-pytest                               # run tests (pip install -r requirements-dev.txt)
+pytest                               # run tests
+ruff check .                         # run linter
 ```
 
 ## Demo
@@ -82,4 +86,4 @@ Project planning and the initial repository scaffolding (docs, structure) were p
 MIT. See [LICENSE](LICENSE).
 
 ## Acknowledgements
-pandas, NumPy, Streamlit, Plotly, Requests, python-dotenv, pytest (each under its own license). Gemini API by Google (optional).
+pandas, NumPy, SciPy, Streamlit, Plotly, Requests, python-dotenv, pytest, Ruff (each under its own license). Gemini API by Google (optional).

@@ -29,6 +29,18 @@ def test_no_findings():
     assert result.deductions_by_severity == {"critical": 0, "warning": 0, "info": 0}
     assert result.deductions_by_category == {}
     assert result.top_findings == []
+    assert result.finding_contributions == []
+    assert result.scoring_rules.starting_score == 100
+    assert result.scoring_rules.weights_by_severity == {
+        "critical": 15,
+        "warning": 5,
+        "info": 1,
+    }
+    assert result.scoring_rules.caps_by_severity == {
+        "critical": 100,
+        "warning": 35,
+        "info": 10,
+    }
     assert "100/100" in result.explanation
 
 
@@ -144,6 +156,55 @@ def test_category_breakdown():
         "schema": 15.0,
     }
     assert sum(result.deductions_by_category.values()) == pytest.approx(100 - result.score)
+
+
+def test_capped_category_deductions_reconcile_to_final_score():
+    findings = [
+        Finding("alpha", Severity.WARNING, f"Warning {index}", "detail")
+        for index in range(3)
+    ] + [
+        Finding("beta", Severity.WARNING, f"Warning {index}", "detail")
+        for index in range(3, 6)
+    ] + [
+        Finding("gamma", Severity.WARNING, f"Warning {index}", "detail")
+        for index in range(6, 8)
+    ]
+
+    result = evaluate_health(findings)
+
+    assert result.deductions_by_severity["warning"] == 35
+    assert result.deductions_by_category == {
+        "alpha": 13.13,
+        "beta": 13.12,
+        "gamma": 8.75,
+    }
+    assert sum(result.deductions_by_category.values()) == pytest.approx(35)
+    assert result.score == 65
+
+
+def test_finding_contributions_match_deduplicated_findings_and_actions():
+    finding = Finding(
+        "quality",
+        Severity.WARNING,
+        "Missing values increased",
+        "More blanks",
+        recommended_action="Check the source data.",
+    )
+    duplicate = Finding(
+        "quality",
+        Severity.WARNING,
+        "Missing values increased",
+        "Different detail",
+        recommended_action="Different action.",
+    )
+
+    result = evaluate_health([finding, duplicate])
+
+    assert result.total_findings == 1
+    assert len(result.finding_contributions) == 1
+    assert result.finding_contributions[0].title == finding.title
+    assert result.finding_contributions[0].severity == Severity.WARNING
+    assert result.finding_contributions[0].recommended_action == "Check the source data."
 
 
 def test_deterministic_regardless_of_input_order():

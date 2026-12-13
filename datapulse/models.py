@@ -31,3 +31,4 @@ class Finding:
     new_value: Any = None
     code_refs: list[CodeReference] = field(default_factory=list)
     explanation: Optional[str] = None  # plain-language text from explain.py
+    recommended_action: Optional[str] = None

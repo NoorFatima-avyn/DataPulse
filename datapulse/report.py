@@ -164,6 +164,11 @@ def _resolve_health(
         data = _sanitize_json(computed)
         data["score"] = clamped
         data["status"] = _status_for_score(clamped)
+        data["score_overridden"] = True
+        data["explanation"] = (
+            f"Score manually overridden to {clamped}/100; computed finding deductions "
+            "do not determine this score."
+        )
         return data
 
     raise TypeError(
@@ -191,6 +196,7 @@ def _serialize_finding(finding: Finding) -> dict[str, Any]:
             if isinstance(ref, CodeReference)
         ],
         "explanation": finding.explanation,
+        "recommended_action": finding.recommended_action,
     }
 
 
@@ -487,8 +493,11 @@ def _render_findings_section(title: str, items: list[dict[str, Any]], empty_msg:
 
     lines.extend(
         [
-            "| Severity | Column | Finding | Old | New | Details | Explanation |",
-            "|---|---|---|---|---|---|---|",
+            (
+                "| Severity | Column | Finding | Old | New | Technical details | "
+                "Explanation | Recommended action |"
+            ),
+            "|---|---|---|---|---|---|---|---|",
         ]
     )
     for item in items:
@@ -499,9 +508,10 @@ def _render_findings_section(title: str, items: list[dict[str, Any]], empty_msg:
         new_val = _md_escape(_format_value(item.get("new_value")))
         detail = _md_escape(item.get("detail", ""))
         explanation = _md_escape(item.get("explanation") or "")
+        recommended_action = _md_escape(item.get("recommended_action") or "")
         lines.append(
             f"| {sev} | {_md_escape(col)} | {finding_title} | {old_val} | {new_val} "
-            f"| {detail} | {explanation} |"
+            f"| {detail} | {explanation} | {recommended_action} |"
         )
     lines.append("")
     return lines
@@ -560,21 +570,92 @@ def generate_markdown_report(
             "",
             f"- **Health Score:** **{health['score']} / 100** (`{health['status']}`)",
             f"- **Explanation:** {health['explanation']}",
-            "",
-            "| Severity | Count | Score Deduction |",
-            "|---|---:|---:|",
-            f"| Critical | {health['critical_count']} | -{ded_sev.get('critical', 0)} |",
-            f"| Warning | {health['warning_count']} | -{ded_sev.get('warning', 0)} |",
-            f"| Informational | {health['info_count']} | -{ded_sev.get('info', 0)} |",
-            "",
         ]
     )
 
-    ded_by_cat = health.get("deductions_by_category") or {}
-    if ded_by_cat:
-        lines.extend(["| Category | Score Deduction |", "|---|---:|"])
-        for cat, pts in ded_by_cat.items():
-            lines.append(f"| {cat} | -{pts} |")
+    if health.get("score_overridden"):
+        lines.extend(
+            [
+                "",
+                "The score was manually overridden; computed deductions and scoring rules "
+                "are not used to derive this score.",
+                "",
+            ]
+        )
+    else:
+        rules = health["scoring_rules"]
+        total_deduction = sum(ded_sev.values())
+        lines.extend(
+            [
+                f"- **Starting Score:** {rules['starting_score']} / 100",
+                f"- **Total Deductions:** {total_deduction}",
+                f"- **Score Formula:** `{rules['formula']}`",
+                "",
+                "| Severity | Count | Score Deduction |",
+                "|---|---:|---:|",
+                f"| Critical | {health['critical_count']} | -{ded_sev.get('critical', 0)} |",
+                f"| Warning | {health['warning_count']} | -{ded_sev.get('warning', 0)} |",
+                f"| Informational | {health['info_count']} | -{ded_sev.get('info', 0)} |",
+                "",
+                "| Category | Score Deduction |",
+                "|---|---:|",
+            ]
+        )
+        ded_by_cat = health.get("deductions_by_category") or {}
+        if ded_by_cat:
+            for cat, pts in ded_by_cat.items():
+                lines.append(f"| {cat} | -{pts:.2f} |")
+        else:
+            lines.append("| No findings | 0 |")
+
+        lines.extend(
+            [
+                "",
+                "| Severity | Points per finding | Maximum deduction |",
+                "|---|---:|---:|",
+            ]
+        )
+        weights = rules["weights_by_severity"]
+        caps = rules["caps_by_severity"]
+        for severity in ("critical", "warning", "info"):
+            lines.append(
+                f"| {severity.capitalize()} | {weights[severity]} | {caps[severity]} |"
+            )
+
+        thresholds = rules["status_thresholds"]
+        attention_max = thresholds["healthy_min"] - 1
+        degraded_max = thresholds["needs_attention_min"] - 1
+        critical_max = thresholds["degraded_min"] - 1
+        lines.extend(
+            [
+                "",
+                "| Status | Score range |",
+                "|---|---:|",
+                f"| Healthy | {thresholds['healthy_min']}–100 |",
+                f"| Needs Attention | {thresholds['needs_attention_min']}–{attention_max} |",
+                f"| Degraded | {thresholds['degraded_min']}–{degraded_max} |",
+                f"| Critical | 0–{critical_max} |",
+                "",
+                "### Findings contributing to the score",
+                "",
+            ]
+        )
+
+        contributors = health.get("finding_contributions") or []
+        if not contributors:
+            lines.append("No findings contributed; no score deductions were applied.")
+        else:
+            for contribution in contributors:
+                severity = str(contribution["severity"]).upper()
+                category = str(contribution["category"])
+                title = _md_escape(contribution["title"])
+                action = contribution.get("recommended_action")
+                action_text = (
+                    f" Recommended action: {_md_escape(action)}"
+                    if isinstance(action, str) and action.strip()
+                    else ""
+                )
+                lines.append(f"- [{severity} · {category}] {title}.{action_text}")
         lines.append("")
 
     lines.extend(["## Dataset Comparison Overview", ""])

@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
+from fractions import Fraction
 from typing import Any
 
 from .models import Finding, Severity
+
+STARTING_SCORE = 100
 
 WEIGHT_CRITICAL = 15
 WEIGHT_WARNING = 5
@@ -40,6 +43,47 @@ STATUS_DEGRADED_MIN = 40
 
 
 @dataclass(frozen=True)
+class ScoringRules:
+    """The weights, caps, and status thresholds used by the scoring engine."""
+
+    starting_score: int
+    weights_by_severity: dict[str, int]
+    caps_by_severity: dict[str, int]
+    status_thresholds: dict[str, int]
+    formula: str
+
+
+@dataclass(frozen=True)
+class ScoreFindingContribution:
+    """A deduplicated finding included in the score calculation."""
+
+    category: str
+    severity: Severity
+    title: str
+    recommended_action: str | None = None
+
+
+def _scoring_rules() -> ScoringRules:
+    return ScoringRules(
+        starting_score=STARTING_SCORE,
+        weights_by_severity={
+            severity.value: SEVERITY_WEIGHTS[severity]
+            for severity in (Severity.CRITICAL, Severity.WARNING, Severity.INFO)
+        },
+        caps_by_severity={
+            severity.value: SEVERITY_CAPS[severity]
+            for severity in (Severity.CRITICAL, Severity.WARNING, Severity.INFO)
+        },
+        status_thresholds={
+            "healthy_min": STATUS_HEALTHY_MIN,
+            "needs_attention_min": STATUS_ATTENTION_MIN,
+            "degraded_min": STATUS_DEGRADED_MIN,
+        },
+        formula="clamp(starting score - capped severity deductions, 0, starting score)",
+    )
+
+
+@dataclass(frozen=True)
 class HealthScoreResult:
     """Explainable health score and deduction breakdown for a set of findings."""
 
@@ -55,6 +99,9 @@ class HealthScoreResult:
     deductions_by_category: dict[str, float] = field(default_factory=dict)
     top_findings: list[Finding] = field(default_factory=list)
     explanation: str = ""
+    scoring_rules: ScoringRules = field(default_factory=_scoring_rules)
+    finding_contributions: list[ScoreFindingContribution] = field(default_factory=list)
+    score_overridden: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the health score breakdown to JSON-compatible primitives."""
@@ -111,6 +158,47 @@ def _deduplicate_findings(findings: list[Finding]) -> tuple[list[Finding], int]:
     ]
     ignored = len(findings) - len(deduplicated)
     return deduplicated, ignored
+
+
+def _reconcile_category_deductions(
+    raw_by_severity: dict[Severity, int],
+    raw_by_severity_category: dict[Severity, dict[str, int]],
+    deductions_by_severity: dict[str, int],
+) -> dict[str, float]:
+    """Round proportional category shares to cents while preserving the total exactly."""
+    exact_by_category: dict[str, Fraction] = {}
+    for severity, category_points in raw_by_severity_category.items():
+        raw_total = raw_by_severity[severity]
+        if raw_total == 0:
+            continue
+        capped_total = deductions_by_severity[severity.value]
+        for category, raw_points in category_points.items():
+            exact_by_category[category] = exact_by_category.get(category, Fraction()) + Fraction(
+                raw_points * capped_total,
+                raw_total,
+            )
+
+    if not exact_by_category:
+        return {}
+
+    cents_by_category: dict[str, int] = {}
+    remainders: dict[str, Fraction] = {}
+    for category, points in exact_by_category.items():
+        exact_cents = points * 100
+        whole_cents = exact_cents.numerator // exact_cents.denominator
+        cents_by_category[category] = whole_cents
+        remainders[category] = exact_cents - whole_cents
+
+    remaining_cents = sum(deductions_by_severity.values()) * 100 - sum(cents_by_category.values())
+    for category in sorted(exact_by_category, key=lambda item: (-remainders[item], item))[
+        :remaining_cents
+    ]:
+        cents_by_category[category] += 1
+
+    return {
+        category: cents_by_category[category] / 100
+        for category in sorted(cents_by_category)
+    }
 
 
 def _build_explanation(
@@ -202,22 +290,14 @@ def evaluate_health(findings: Iterable[Finding], *, top_n: int = 5) -> HealthSco
         for sev in (Severity.CRITICAL, Severity.WARNING, Severity.INFO)
     }
 
-    deductions_by_category: dict[str, float] = {}
-    for sev in (Severity.CRITICAL, Severity.WARNING, Severity.INFO):
-        raw_sev_total = raw_by_severity[sev]
-        if raw_sev_total == 0:
-            continue
-        capped_sev_total = deductions_by_severity[sev.value]
-        scale = capped_sev_total / raw_sev_total
-        for cat, raw_cat_val in raw_by_sev_cat[sev].items():
-            deductions_by_category[cat] = deductions_by_category.get(cat, 0.0) + (raw_cat_val * scale)
-
-    deductions_by_category = {
-        cat: round(val, 2) for cat, val in sorted(deductions_by_category.items())
-    }
+    deductions_by_category = _reconcile_category_deductions(
+        raw_by_severity,
+        raw_by_sev_cat,
+        deductions_by_severity,
+    )
 
     total_deduction = sum(deductions_by_severity.values())
-    score = max(0, min(100, 100 - total_deduction))
+    score = max(0, min(STARTING_SCORE, STARTING_SCORE - total_deduction))
     status = _health_status(score)
 
     sorted_findings = sorted(
@@ -241,6 +321,15 @@ def evaluate_health(findings: Iterable[Finding], *, top_n: int = 5) -> HealthSco
         duplicates_ignored=duplicates_ignored,
         top_findings=top_findings,
     )
+    finding_contributions = [
+        ScoreFindingContribution(
+            category=str(finding.category).strip().lower() or "uncategorized",
+            severity=_normalize_severity(finding.severity),
+            title=str(finding.title),
+            recommended_action=finding.recommended_action,
+        )
+        for finding in sorted_findings
+    ]
 
     return HealthScoreResult(
         score=score,
@@ -255,6 +344,8 @@ def evaluate_health(findings: Iterable[Finding], *, top_n: int = 5) -> HealthSco
         deductions_by_category=deductions_by_category,
         top_findings=top_findings,
         explanation=explanation,
+        scoring_rules=_scoring_rules(),
+        finding_contributions=finding_contributions,
     )
 
 

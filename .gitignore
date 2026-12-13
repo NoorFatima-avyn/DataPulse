@@ -22,3 +22,5 @@ Thumbs.db
 # generated output
 reports/
 *.log
+
+.env.local

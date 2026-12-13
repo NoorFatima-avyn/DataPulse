@@ -140,6 +140,81 @@ def test_significant_categorical_proportion_shift():
     assert f.new_value["chi2_p"] < 0.05
 
 
+@pytest.mark.parametrize(
+    "column",
+    ["id", "customer_id", "user_id", "record_id", "transaction_id"],
+)
+def test_named_high_cardinality_identifiers_are_excluded_from_categorical_drift(column: str):
+    old_values = [f"C{index:03}" for index in range(1, 31)]
+    new_values = [f"C{index:03}" for index in range(1, 33)]
+
+    findings = detect_drift(
+        pd.DataFrame({column: old_values}),
+        pd.DataFrame({column: new_values}),
+    )
+
+    assert findings == []
+
+
+def test_region_distribution_shift_is_still_detected():
+    df_old = pd.DataFrame({"region": ["north"] * 60 + ["south"] * 40})
+    df_new = pd.DataFrame({"region": ["north"] * 20 + ["south"] * 80})
+
+    findings = detect_drift(df_old, df_new)
+
+    assert len(findings) == 1
+    assert findings[0].column == "region"
+    assert findings[0].severity == Severity.CRITICAL
+
+
+def test_non_identifier_name_containing_id_is_not_excluded():
+    old_values = [f"V{index:03}" for index in range(1, 31)]
+    new_values = [f"V{index:03}" for index in range(1, 33)]
+
+    findings = detect_drift(
+        pd.DataFrame({"validity": old_values}),
+        pd.DataFrame({"validity": new_values}),
+    )
+
+    assert len(findings) == 1
+    assert findings[0].column == "validity"
+    assert findings[0].severity == Severity.CRITICAL
+
+
+def test_identifier_name_without_high_uniqueness_is_not_excluded():
+    df_old = pd.DataFrame({"customer_id": ["C001"] * 90 + ["C002"] * 10})
+    df_new = pd.DataFrame({"customer_id": ["C001"] * 50 + ["C002"] * 50})
+
+    findings = detect_drift(df_old, df_new)
+
+    assert len(findings) == 1
+    assert findings[0].column == "customer_id"
+    assert findings[0].severity == Severity.CRITICAL
+
+
+def test_unnamed_high_cardinality_identifier_fallback_is_preserved():
+    old_values = [f"K{index:03}" for index in range(1, 61)]
+    new_values = [f"K{index:03}" for index in range(1, 63)]
+
+    findings = detect_drift(
+        pd.DataFrame({"opaque_key": old_values}),
+        pd.DataFrame({"opaque_key": new_values}),
+    )
+
+    assert findings == []
+
+
+def test_numeric_drift_is_still_detected_for_identifier_named_column():
+    df_old = pd.DataFrame({"customer_id": list(range(100))})
+    df_new = pd.DataFrame({"customer_id": list(range(100, 200))})
+
+    findings = detect_drift(df_old, df_new)
+
+    assert len(findings) == 1
+    assert findings[0].column == "customer_id"
+    assert findings[0].severity == Severity.CRITICAL
+
+
 def test_small_sample_sizes_never_emit_confirmed_drift():
     df_old_small = pd.DataFrame(
         {

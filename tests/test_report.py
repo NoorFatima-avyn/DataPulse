@@ -61,6 +61,29 @@ def test_json_and_markdown_end_to_end_with_sample_datasets():
     assert parsed["metadata"]["code_sources"] == ["train.py"]
     assert parsed["summary"]["health_score"] == score_res.score
     assert parsed["summary"]["overall_status"] == score_res.status
+    health = parsed["health"]
+    assert health["score"] == score_res.score
+    assert health["score_overridden"] is False
+    assert health["scoring_rules"]["starting_score"] == 100
+    assert health["scoring_rules"]["weights_by_severity"] == {
+        "critical": 15,
+        "warning": 5,
+        "info": 1,
+    }
+    assert health["scoring_rules"]["caps_by_severity"] == {
+        "critical": 100,
+        "warning": 35,
+        "info": 10,
+    }
+    assert len(health["finding_contributions"]) == score_res.total_findings
+    assert sum(health["deductions_by_category"].values()) == pytest.approx(
+        sum(health["deductions_by_severity"].values())
+    )
+    assert (
+        health["score"]
+        == health["scoring_rules"]["starting_score"]
+        - sum(health["deductions_by_severity"].values())
+    )
     assert parsed["datasets"]["comparison"]["row_count_delta"] == 30
     assert len(parsed["findings"]["schema"]) == 4
     assert len(parsed["findings"]["quality"]) == 3
@@ -90,7 +113,8 @@ def test_json_and_markdown_end_to_end_with_sample_datasets():
 
 def test_empty_findings_and_missing_optional_sections():
     ts = "2026-12-13T00:00:00+00:00"
-    json_text = to_json([], 100, generated_at=ts)
+    empty_score = evaluate_health([])
+    json_text = to_json([], empty_score, generated_at=ts)
     parsed = json.loads(json_text)
 
     assert parsed["summary"]["health_score"] == 100
@@ -102,8 +126,11 @@ def test_empty_findings_and_missing_optional_sections():
     assert parsed["code_impact"]["analyzed"] is False
     assert parsed["code_impact"]["impacts"] == []
 
-    md_text = to_markdown([], 100, generated_at=ts)
+    md_text = to_markdown([], empty_score, generated_at=ts)
     assert "**100 / 100** (`Healthy`)" in md_text
+    assert "- **Starting Score:** 100 / 100" in md_text
+    assert "- **Total Deductions:** 0" in md_text
+    assert "No findings contributed; no score deductions were applied." in md_text
     assert "Dataset profiles were not provided" in md_text
     assert "No schema changes detected." in md_text
     assert "No data quality changes detected." in md_text
@@ -119,6 +146,10 @@ def test_single_side_profile_and_integer_score_override():
 
     md = generate_markdown_report([finding], score_result=88, old_profile=profile)
     assert "**88 / 100** (`Needs Attention`)" in md
+    parsed = json.loads(generate_json_report([finding], score_result=88))
+    assert parsed["health"]["score_overridden"] is True
+    assert "manually overridden" in md
+    assert "| Severity | Count | Score Deduction |" not in md
     assert "Only Old dataset profile provided" in md
     # Pipe character in title is escaped so Markdown table remains valid.
     assert "Added col \\| extra" in md
@@ -126,6 +157,7 @@ def test_single_side_profile_and_integer_score_override():
 
 def test_finding_explanation_is_in_markdown_and_json():
     explanation = "Check the upstream process | then validate the changed data."
+    recommended_action = "Check the source data before using this field."
     finding = Finding(
         "quality",
         Severity.WARNING,
@@ -133,14 +165,20 @@ def test_finding_explanation_is_in_markdown_and_json():
         "Missing rate changed.",
         column="age",
         explanation=explanation,
+        recommended_action=recommended_action,
     )
 
     parsed = json.loads(generate_json_report([finding]))
     assert parsed["findings"]["quality"][0]["explanation"] == explanation
+    assert parsed["findings"]["quality"][0]["recommended_action"] == recommended_action
 
     markdown = generate_markdown_report([finding])
-    assert "| Severity | Column | Finding | Old | New | Details | Explanation |" in markdown
+    assert (
+        "| Severity | Column | Finding | Old | New | Technical details | Explanation | "
+        "Recommended action |"
+    ) in markdown
     assert "Check the upstream process \\| then validate the changed data." in markdown
+    assert "Check the source data before using this field." in markdown
 
 
 def test_nan_infinity_and_numpy_pandas_types_serialized_safely():

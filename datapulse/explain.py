@@ -17,56 +17,167 @@ _ALLOWED_CATEGORIES = {"schema", "quality", "drift"}
 _ALLOWED_SEVERITIES = {severity.value for severity in Severity}
 
 
-def _category_action(category: str) -> str:
-    if category == "schema":
-        return "Review downstream assumptions and update affected schemas or transformations."
-    if category == "quality":
-        return "Investigate the upstream data process and confirm the appropriate handling."
-    if category == "drift":
-        return "Check for changes in the source population or process before relying on this data."
-    return "Review the affected data and confirm whether follow-up is needed."
+def _finding_text(finding: Finding, attribute: str) -> str:
+    value = getattr(finding, attribute, None)
+    return value.strip().lower() if isinstance(value, str) else ""
 
 
-def _deterministic_explanation(finding: Finding) -> str:
+def _deterministic_content(finding: Finding) -> tuple[str, str]:
     category = str(finding.category).strip().lower()
-    severity = (
-        finding.severity.value
-        if isinstance(finding.severity, Severity)
-        else str(finding.severity).strip().lower()
+    title = _finding_text(finding, "title")
+    detail = _finding_text(finding, "detail")
+
+    if category == "schema":
+        if "rename" in title and "possible" in title:
+            return (
+                "A column may have been renamed, so steps using its old name may no longer find it.",
+                "Check reports and scripts that use the previous column name; update them if needed.",
+            )
+        if "removed" in title or "rename" in title:
+            return (
+                "A column was removed or renamed, so steps that use its previous name may no longer work.",
+                "Check reports and scripts that use the previous column name; update them if needed.",
+            )
+        if "type" in title or "dtype" in detail:
+            return (
+                "A column's data format changed, which may affect how it is read or used in calculations.",
+                "Confirm the new format is expected and update imports or calculations that use this column.",
+            )
+        if "added" in title:
+            return (
+                "A new column was added. Existing reports may not include it unless they are updated.",
+                "Confirm the new column is expected; update downstream reports only if they need it.",
+            )
+        return (
+            "The dataset's structure changed, which may affect steps that depend on its columns.",
+            "Check the affected reports and scripts to confirm they still match the dataset.",
+        )
+
+    if category == "quality":
+        if "missing" in title or "null" in title:
+            if "increased" in title:
+                explanation = (
+                    "More entries are blank, so calculations using this field may have less information."
+                )
+            elif "decreased" in title:
+                explanation = (
+                    "Fewer entries are blank, so more values are recorded for this field."
+                )
+            else:
+                explanation = (
+                    "The number of blank entries changed and may affect calculations using this field."
+                )
+            return (
+                explanation,
+                "Check the source of the blank entries and decide whether to correct, fill, or exclude them.",
+            )
+        if "duplicate" in title:
+            if "increased" in title:
+                explanation = (
+                    "Repeated rows increased and may overstate totals if those repeats are accidental."
+                )
+            else:
+                explanation = (
+                    "Repeated rows decreased, which may change totals if those rows were meaningful."
+                )
+            return (
+                explanation,
+                "Check whether repeated records are legitimate; remove them only if they are accidental.",
+            )
+        if "row count" in title or "row-count" in title:
+            direction = "increased" if "increased" in title else "decreased"
+            return (
+                f"The number of records {direction}, so the newer file may cover a different amount of data.",
+                "Compare the record count with the expected reporting period and source extract.",
+            )
+        return (
+            "A data-quality measure changed and may affect how complete or reliable the analysis is.",
+            "Check the source data and confirm how the affected records should be handled.",
+        )
+
+    if category == "drift":
+        if "unconfirmed" in title:
+            if "numeric" in title:
+                change = "in the numeric values"
+            elif "categorical" in title:
+                change = "in the category mix"
+            else:
+                change = "in the data pattern"
+            if "small sample" in title or "below" in detail:
+                return (
+                    f"A possible shift {change} was detected, but the samples are too small to confirm it.",
+                    "Compare a larger sample or the next dataset version before changing decisions.",
+                )
+            return (
+                f"A possible shift {change} was detected, but the statistical evidence is not "
+                "strong enough to confirm it.",
+                "Compare another dataset version before changing thresholds or processes.",
+            )
+        if "rare category" in title:
+            return (
+                "A few uncommon labels appeared or disappeared; this may reflect rare cases.",
+                "Check whether the label changes are expected and whether they affect your reports.",
+            )
+        if "numeric" in title:
+            return (
+                "The distribution of numeric values changed, so results based on this field may also change.",
+                "Check the source and validate affected thresholds or models against the newer values.",
+            )
+        if "categorical" in title:
+            return (
+                "The mix of category labels changed, which may affect reports or models that "
+                "compare those groups.",
+                "Review which category shares changed and confirm whether the shift is expected.",
+            )
+        return (
+            "A data pattern changed between files and may affect results based on the earlier data.",
+            "Check whether the change is expected before relying on results from the newer file.",
+        )
+
+    return (
+        "A change was detected that may affect analysis using this data.",
+        "Review the technical details and confirm whether the change is expected.",
     )
-    location = f" for column '{finding.column}'" if finding.column else ""
-    context = finding.detail.strip() or finding.title.strip()
-    summary = f"{severity.capitalize()} {category} finding{location}"
-    if context:
-        summary += f": {context}"
-    action = _category_action(category)
-    if context.endswith((".", "!", "?")):
-        return f"{summary} {action}"
-    return f"{summary}. {action}"
 
 
 def _safe_issue_type(finding: Finding) -> str:
     """Map finding text to a fixed label without sending the text externally."""
     category = str(finding.category).strip().lower()
-    text = f"{finding.title} {finding.detail}".lower()
+    title = _finding_text(finding, "title")
 
     if category == "schema":
-        if any(term in text for term in ("rename", "renamed", "removed", "missing column")):
+        if any(term in title for term in ("rename", "renamed", "removed")):
             return "column removal or rename"
-        if any(term in text for term in ("type", "dtype")):
+        if "type" in title:
             return "column type change"
-        if "added" in text:
+        if "added" in title:
             return "column addition"
         return "other schema change"
     if category == "quality":
-        if "missing" in text or "null" in text:
-            return "missing-value change"
-        if "duplicate" in text:
-            return "duplicate-row change"
-        if "row count" in text or "row-count" in text:
-            return "row-count change"
+        if "missing" in title or "null" in title:
+            return "missing values " + (
+                "increased" if "increased" in title else "decreased" if "decreased" in title else "changed"
+            )
+        if "duplicate" in title:
+            return "duplicate rows " + (
+                "increased" if "increased" in title else "decreased" if "decreased" in title else "changed"
+            )
+        if "row count" in title or "row-count" in title:
+            return "row count " + (
+                "increased" if "increased" in title else "decreased" if "decreased" in title else "changed"
+            )
         return "other data-quality change"
     if category == "drift":
+        if "unconfirmed" in title:
+            if "numeric" in title:
+                return "unconfirmed numeric distribution shift"
+            if "categorical" in title:
+                return "unconfirmed categorical distribution shift"
+            return "unconfirmed distribution shift"
+        if "numeric" in title:
+            return "numeric distribution shift"
+        if "categorical" in title or "category" in title:
+            return "categorical distribution shift"
         return "distribution change"
     return "other data change"
 
@@ -142,9 +253,11 @@ def _request_gemini_explanations(
 ) -> list[str] | None:
     metadata = [_gemini_metadata(finding) for finding in findings]
     prompt = (
-        "Write one concise, plain-language explanation for each item, in the same order. "
-        "Describe the general implication and one useful check. Do not invent details or "
-        "include values, column names, or code. Return only a JSON array of strings.\n"
+        "Write one concise, plain-language sentence for each detected change, in the same order. "
+        "Explain what type of change was detected and why it may matter. Describe risks as "
+        "possibilities; do not claim a cause or impact occurred. Do not recommend an action, "
+        "repeat technical statistics, or include values, column names, or code. Return only a "
+        "JSON array of strings.\n"
         f"Items: {json.dumps(metadata, separators=(',', ':'))}"
     )
     url = (
@@ -191,19 +304,21 @@ def explain(findings: list[Finding]) -> list[Finding]:
     if not findings:
         return findings
 
+    _apply_fallbacks(findings)
+
     try:
         load_dotenv(override=False)
     except OSError:
-        return _apply_fallbacks(findings)
+        return findings
 
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
-        return _apply_fallbacks(findings)
+        return findings
 
     model = os.getenv("GEMINI_MODEL", _DEFAULT_GEMINI_MODEL).strip() or _DEFAULT_GEMINI_MODEL
     explanations = _request_gemini_explanations(findings, api_key, model)
     if explanations is None:
-        return _apply_fallbacks(findings)
+        return findings
 
     for finding, explanation in zip(findings, explanations):
         finding.explanation = explanation
@@ -212,5 +327,5 @@ def explain(findings: list[Finding]) -> list[Finding]:
 
 def _apply_fallbacks(findings: list[Finding]) -> list[Finding]:
     for finding in findings:
-        finding.explanation = _deterministic_explanation(finding)
+        finding.explanation, finding.recommended_action = _deterministic_content(finding)
     return findings

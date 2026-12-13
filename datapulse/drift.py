@@ -322,14 +322,26 @@ def _format_category_list(cats: list[str], limit: int = 3) -> str:
     return f"{shown}, and {len(cats) - limit} more"
 
 
-def _is_identifier_like(exp_str: pd.Series, act_str: pd.Series) -> bool:
-    """Detect high-cardinality unique ID columns where category turnover is expected."""
+def _is_identifier_like(col: str, exp_str: pd.Series, act_str: pd.Series) -> bool:
+    """Detect high-cardinality identifier columns where category turnover is expected.
+
+    The 90% uniqueness threshold is shared by named and unnamed identifiers. Named
+    IDs can use it at any sample size; unnamed columns retain the 50-row safeguard.
+    """
     n_old, n_new = len(exp_str), len(act_str)
-    if n_old < ID_MIN_UNIQUE or n_new < ID_MIN_UNIQUE:
+    if n_old == 0 or n_new == 0:
         return False
     u_old = exp_str.nunique()
     u_new = act_str.nunique()
-    return (u_old / n_old) >= ID_CARDINALITY_RATIO and (u_new / n_new) >= ID_CARDINALITY_RATIO
+    if (u_old / n_old) < ID_CARDINALITY_RATIO or (u_new / n_new) < ID_CARDINALITY_RATIO:
+        return False
+
+    normalized_name = col.strip().lower()
+    has_identifier_name = normalized_name == "id" or normalized_name.endswith("_id")
+    if has_identifier_name:
+        return True
+
+    return n_old >= ID_MIN_UNIQUE and n_new >= ID_MIN_UNIQUE
 
 
 def _compare_categorical_drift(col: str, old_series: pd.Series, new_series: pd.Series) -> list[Finding]:
@@ -340,7 +352,7 @@ def _compare_categorical_drift(col: str, old_series: pd.Series, new_series: pd.S
     if n_old == 0 or n_new == 0:
         return []
 
-    if _is_identifier_like(exp_str, act_str):
+    if _is_identifier_like(col, exp_str, act_str):
         return []
 
     exp_vc = exp_str.value_counts()

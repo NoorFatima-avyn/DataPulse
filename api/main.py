@@ -32,7 +32,8 @@ from .analysis import AnalysisResult, analyze_datasets
 logger = logging.getLogger(__name__)
 
 ANALYZE_PATH = "/api/v1/analyze"
-DEFAULT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+DEFAULT_MAX_UPLOAD_BYTES = 4 * 1024 * 1024
+MAX_CONFIGURABLE_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_UPLOAD_BYTES_ENV = "DATAPULSE_MAX_UPLOAD_BYTES"
 CORS_ORIGINS_ENV = "DATAPULSE_CORS_ORIGINS"
 DEFAULT_RATE_LIMIT_REQUESTS = 30
@@ -67,7 +68,11 @@ def _int_setting(name: str, default: int, minimum: int, maximum: int) -> int:
 
 
 def _cors_origins() -> tuple[str, ...]:
-    configured = os.getenv(CORS_ORIGINS_ENV, "http://localhost:3000")
+    configured = os.getenv(CORS_ORIGINS_ENV)
+    if not configured or not configured.strip():
+        if os.getenv("VERCEL") == "1":
+            raise RuntimeError(f"{CORS_ORIGINS_ENV} must be set in the Vercel environment.")
+        configured = "http://localhost:3000"
     return tuple(origin.strip() for origin in configured.split(",") if origin.strip())
 
 
@@ -77,7 +82,7 @@ def _settings_from_env() -> _ApiSettings:
             MAX_UPLOAD_BYTES_ENV,
             DEFAULT_MAX_UPLOAD_BYTES,
             1,
-            DEFAULT_MAX_UPLOAD_BYTES,
+            MAX_CONFIGURABLE_UPLOAD_BYTES,
         ),
         max_csv_rows=_int_setting("DATAPULSE_MAX_CSV_ROWS", MAX_CSV_ROWS, 1, 1_000_000),
         max_csv_cells=_int_setting("DATAPULSE_MAX_CSV_CELLS", MAX_CSV_CELLS, 1, 2_000_000),

@@ -133,16 +133,16 @@ The API does not expose raw exception messages for file-content or analysis fail
 
 ## Upload limits
 
-`DATAPULSE_MAX_UPLOAD_BYTES` limits the complete request body, including multipart overhead and all uploaded files together. The default and maximum are `20971520` bytes (20 MiB); it can be configured lower. The loader's standalone per-file ceiling is 100 MiB, but the API's 20 MiB combined request cap applies first.
+`DATAPULSE_MAX_UPLOAD_BYTES` limits the complete request body, including multipart overhead and all uploaded files together. The default is `4194304` bytes (4 MiB), conservatively below Vercel's standard 4.5 MB function request-body limit. It can be raised to a maximum of `20971520` bytes (20 MiB) only when the backend Vercel project has the public-beta large-request option enabled and its functions use 4 GB Performance memory. That option is not available on every plan. The loader's standalone per-file ceiling is 100 MiB, but the configured combined request cap applies first.
 
 Each CSV is limited by default to 100,000 data rows and 500,000 data cells (`data rows × columns`); the header is excluded from the cell count. The existing 500-column limit also applies. Exceeding a configured row/cell limit returns a generic `413`.
 
-The default rate limit is 30 `POST /api/v1/analyze` requests per 60 seconds per running process. All anonymous callers share this rolling window; requests are not attributed to an IP address or account. The default concurrency limit is one request from upload receipt through analysis response. Excess concurrent requests receive `503` rather than being queued.
+The default rate limit is 30 `POST /api/v1/analyze` requests per 60 seconds per running process. All anonymous callers share this rolling window; requests are not attributed to an IP address or account. The default concurrency limit is one request per process from upload receipt through analysis response. Excess concurrent requests to that process receive `503` rather than being queued.
 
 `DATAPULSE_UPLOAD_TIMEOUT_SECONDS` defaults to 120 seconds and bounds receipt of the complete request body. It does **not** forcibly stop synchronous pandas/analysis work after the body is received. Input shape limits and concurrency bound that work; configure any outer hosting/proxy response timeout with that limitation in mind.
 
 ## CORS
 
-`DATAPULSE_CORS_ORIGINS` is a comma-separated list of browser origins. Its local default is `http://localhost:3000`. CORS allows `GET` and `POST`, the `Content-Type` request header, and does not allow credentials. Set only the exact deployed Vercel origin(s) in Render; do not use CORS as authentication or trust `X-Forwarded-For` for quotas.
+`DATAPULSE_CORS_ORIGINS` is a comma-separated list of browser origins. Its local default is `http://localhost:3000`. CORS allows `GET` and `POST`, the `Content-Type` request header, and does not allow credentials. Set only the actual frontend Vercel origin(s) in the backend project's deployment environment; do not use CORS as authentication or trust `X-Forwarded-For` for quotas.
 
 See [Environment configuration](ENVIRONMENT.md) for settings and [Security](SECURITY.md) for deployment guidance.

@@ -5,4 +5,4 @@ requests>=2.31        # optional Gemini explanations (REST call, no SDK needed)
 python-dotenv>=1.0    # loads GEMINI_API_KEY from a local .env
 fastapi>=0.115
 python-multipart>=0.0.20
-uvicorn>=0.30         # ASGI server for local and Render deployments
+uvicorn>=0.30         # ASGI server for local and legacy Render deployments

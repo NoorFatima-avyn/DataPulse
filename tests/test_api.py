@@ -145,6 +145,24 @@ def test_health_endpoint_returns_running_status():
     assert response.json() == {"status": "ok"}
 
 
+def test_upload_limit_defaults_below_vercel_limit_and_allows_beta_override(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("DATAPULSE_MAX_UPLOAD_BYTES", raising=False)
+    assert api_main._settings_from_env().max_upload_bytes == 4 * 1024 * 1024
+
+    monkeypatch.setenv("DATAPULSE_MAX_UPLOAD_BYTES", str(20 * 1024 * 1024))
+    assert api_main._settings_from_env().max_upload_bytes == 20 * 1024 * 1024
+
+
+def test_vercel_requires_deployment_cors_origins(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("DATAPULSE_CORS_ORIGINS", raising=False)
+
+    with pytest.raises(RuntimeError, match="DATAPULSE_CORS_ORIGINS must be set"):
+        api_main.create_app()
+
+
 def test_analyze_returns_structured_report_and_markdown(monkeypatch: pytest.MonkeyPatch):
     seen: list[tuple[str, str, Any]] = []
 

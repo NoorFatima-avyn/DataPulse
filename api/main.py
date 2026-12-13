@@ -113,20 +113,22 @@ class _RequestBodyLimitMiddleware:
                     break
 
             await anyio.to_thread.run_sync(body.seek, 0)
-            sent_body = False
+            replay_complete = False
 
             async def replay_receive() -> dict[str, Any]:
-                nonlocal sent_body
-                if sent_body:
+                nonlocal replay_complete
+                if replay_complete:
                     return await receive()
-                sent_body = True
                 if total_size == 0:
+                    replay_complete = True
                     return {"type": "http.request", "body": b"", "more_body": False}
                 chunk = await anyio.to_thread.run_sync(body.read, 64 * 1024)
+                more_body = body.tell() < total_size
+                replay_complete = not more_body
                 return {
                     "type": "http.request",
                     "body": chunk,
-                    "more_body": body.tell() < total_size,
+                    "more_body": more_body,
                 }
 
             await self.app(scope, replay_receive, send)

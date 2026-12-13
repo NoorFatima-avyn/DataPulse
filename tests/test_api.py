@@ -35,6 +35,44 @@ def _result() -> AnalysisResult:
     )
 
 
+def _large_csv(row_count: int = 12_000) -> bytes:
+    rows = (f"{row},{row % 10}\n".encode() for row in range(row_count))
+    return b"id,value\n" + b"".join(rows)
+
+
+def _multipart_body(old_content: bytes, new_content: bytes) -> bytes:
+    return b"".join(
+        [
+            b'--test\r\nContent-Disposition: form-data; name="old_csv"; filename="old.csv"\r\n'
+            b"Content-Type: text/csv\r\n\r\n",
+            old_content,
+            b'\r\n--test\r\nContent-Disposition: form-data; name="new_csv"; filename="new.csv"\r\n'
+            b"Content-Type: text/csv\r\n\r\n",
+            new_content,
+            b"\r\n--test--\r\n",
+        ]
+    )
+
+
+def _assert_real_analysis_receives(
+    monkeypatch: pytest.MonkeyPatch,
+    old_content: bytes,
+    new_content: bytes,
+) -> list[bool]:
+    received: list[bool] = []
+
+    def inspect_inputs(old_csv: Any, new_csv: Any, code_file: Any = None) -> AnalysisResult:
+        assert old_csv.read() == old_content
+        assert new_csv.read() == new_content
+        old_csv.seek(0)
+        new_csv.seek(0)
+        received.append(True)
+        return real_analyze_datasets(old_csv, new_csv, code_file)
+
+    monkeypatch.setattr("api.main.analyze_datasets", inspect_inputs)
+    return received
+
+
 def _post_without_content_length(app: Any, chunks: list[bytes]) -> tuple[int, bytes]:
     async def invoke() -> tuple[int, bytes]:
         incoming = [
@@ -129,6 +167,29 @@ def test_upload_spool_is_closed_after_analysis(
 
     assert response.status_code == 200
     assert created and all(spool.closed for spool in created)
+
+
+def test_large_multipart_upload_reaches_analysis_with_complete_files(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("DATAPULSE_MAX_UPLOAD_BYTES", str(1024 * 1024))
+    old_content = _large_csv()
+    new_content = b"id,value\n1,11\n"
+    assert len(old_content) > 64 * 1024
+    received = _assert_real_analysis_receives(monkeypatch, old_content, new_content)
+
+    response = TestClient(create_app()).post(
+        ANALYZE_PATH,
+        files={
+            "old_csv": ("old.csv", old_content, "text/csv"),
+            "new_csv": ("new.csv", new_content, "text/csv"),
+        },
+    )
+
+    assert response.status_code == 200
+    assert received == [True]
+    assert response.json()["report"]["datasets"]["old"]["row_count"] == 12_000
 
 
 def test_missing_required_csv_returns_422():
@@ -228,7 +289,7 @@ def test_oversized_upload_is_rejected_before_analysis(monkeypatch: pytest.Monkey
 def test_chunked_upload_without_content_length_is_limited_and_cleaned_up(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setenv("DATAPULSE_MAX_UPLOAD_BYTES", "64")
+    monkeypatch.setenv("DATAPULSE_MAX_UPLOAD_BYTES", str(64 * 1024))
     monkeypatch.setattr(
         "api.main.analyze_datasets",
         lambda *_args, **_kwargs: pytest.fail("analysis must not run for oversized uploads"),
@@ -244,11 +305,95 @@ def test_chunked_upload_without_content_length_is_limited_and_cleaned_up(
     monkeypatch.setattr(api_main.tempfile, "SpooledTemporaryFile", tracked_spool)
     status_code, response_body = _post_without_content_length(
         create_app(),
-        [b"x" * 40, b"y" * 25],
+        [b"x" * (64 * 1024), b"y"],
     )
 
     assert status_code == 413
     assert json.loads(response_body)["detail"].startswith("Request body exceeds")
+    assert created and all(spool.closed for spool in created)
+
+
+def test_request_body_is_replayed_across_multiple_chunks(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DATAPULSE_MAX_UPLOAD_BYTES", str(1024 * 1024))
+    request_body = b"x" * (2 * 64 * 1024 + 17)
+    replayed_chunks: list[bytes] = []
+
+    async def capture_body(scope: Any, receive: Any, send: Any) -> None:
+        while True:
+            message = await receive()
+            replayed_chunks.append(message.get("body", b""))
+            if not message.get("more_body", False):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    middleware = api_main._RequestBodyLimitMiddleware(capture_body)
+    status_code, response_body = _post_without_content_length(
+        middleware,
+        [request_body[:50_000], request_body[50_000:]],
+    )
+
+    assert status_code == 200
+    assert response_body == b"ok"
+    assert [len(chunk) for chunk in replayed_chunks] == [64 * 1024, 64 * 1024, 17]
+    assert b"".join(replayed_chunks) == request_body
+
+
+def test_valid_chunked_multipart_upload_over_64_kib_reaches_analysis(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("DATAPULSE_MAX_UPLOAD_BYTES", str(1024 * 1024))
+    old_content = _large_csv()
+    new_content = b"id,value\n1,11\n"
+    body = _multipart_body(old_content, new_content)
+    assert len(body) > 64 * 1024
+    received = _assert_real_analysis_receives(monkeypatch, old_content, new_content)
+    created: list[Any] = []
+    original = api_main.tempfile.SpooledTemporaryFile
+
+    def tracked_spool(*args: Any, **kwargs: Any) -> Any:
+        spool = original(*args, **kwargs)
+        created.append(spool)
+        return spool
+
+    monkeypatch.setattr(api_main.tempfile, "SpooledTemporaryFile", tracked_spool)
+    chunks = [body[index : index + 32 * 1024] for index in range(0, len(body), 32 * 1024)]
+    status_code, response_body = _post_without_content_length(create_app(), chunks)
+
+    assert status_code == 200
+    assert json.loads(response_body)["report"]["datasets"]["old"]["row_count"] == 12_000
+    assert received == [True]
+    assert created and all(spool.closed for spool in created)
+
+
+def test_upload_spool_is_closed_after_analysis_failure(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("DATAPULSE_MAX_UPLOAD_BYTES", str(1024 * 1024))
+    old_content = _large_csv()
+    created: list[Any] = []
+    original = api_main.tempfile.SpooledTemporaryFile
+
+    def tracked_spool(*args: Any, **kwargs: Any) -> Any:
+        spool = original(*args, **kwargs)
+        created.append(spool)
+        return spool
+
+    def fail_analysis(*_args: Any, **_kwargs: Any) -> AnalysisResult:
+        raise RuntimeError("analysis failed")
+
+    monkeypatch.setattr(api_main.tempfile, "SpooledTemporaryFile", tracked_spool)
+    monkeypatch.setattr("api.main.analyze_datasets", fail_analysis)
+    response = TestClient(create_app()).post(
+        ANALYZE_PATH,
+        files={
+            "old_csv": ("old.csv", old_content, "text/csv"),
+            "new_csv": ("new.csv", b"id,value\n1,11\n", "text/csv"),
+        },
+    )
+
+    assert response.status_code == 500
     assert created and all(spool.closed for spool in created)
 
 

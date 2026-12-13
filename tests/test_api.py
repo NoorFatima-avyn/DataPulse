@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -462,3 +463,161 @@ def test_cors_origins_are_loaded_from_environment(monkeypatch: pytest.MonkeyPatc
 
 
 ANALYZE_PATH = "/api/v1/analyze"
+SAMPLE_DIR = Path(__file__).resolve().parent.parent / "sample_data"
+
+
+def _sample_csv_files() -> dict[str, tuple[str, bytes, str]]:
+    return {
+        "old_csv": (
+            "../../customer` <img src=x onerror=alert(1)>.csv",
+            (SAMPLE_DIR / "customers_v1.csv").read_bytes(),
+            "text/csv",
+        ),
+        "new_csv": (
+            "..\\customers_v2.csv",
+            (SAMPLE_DIR / "customers_v2.csv").read_bytes(),
+            "text/csv",
+        ),
+    }
+
+
+def test_sample_csv_upload_runs_complete_analysis_and_returns_report(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+
+    response = TestClient(create_app()).post(ANALYZE_PATH, files=_sample_csv_files())
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+    payload = response.json()
+    report = payload["report"]
+    assert report["metadata"]["old_dataset"] == "customer` <img src=x onerror=alert(1)>.csv"
+    assert report["metadata"]["new_dataset"] == "customers_v2.csv"
+    assert report["datasets"]["old"]["row_count"] == 1000
+    assert report["datasets"]["new"]["row_count"] == 1030
+    assert report["findings"]["schema"]
+    assert report["findings"]["quality"]
+    assert report["findings"]["drift"]
+    assert any(item["column"] == "age" for item in report["findings"]["quality"])
+    assert report["health"]["score"] == report["summary"]["health_score"]
+    assert report["summary"]["total_findings"] == sum(
+        len(report["findings"][category])
+        for category in ("schema", "quality", "drift", "other")
+    )
+    assert "# DataPulse Dataset Health & Change-Impact Report" in payload["markdown_report"]
+    assert (
+        "- **Old Dataset:** ``customer` <img src=x onerror=alert(1)>.csv``"
+        in payload["markdown_report"]
+    )
+    assert "../../" not in payload["markdown_report"]
+    assert "monthly_income" in payload["markdown_report"]
+
+
+@pytest.mark.parametrize("file_type", ["py", "ipynb"])
+def test_python_and_notebook_uploads_trace_columns_without_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    file_type: str,
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    marker = tmp_path / f"{file_type}-executed.txt"
+    code = (
+        "from pathlib import Path\n"
+        f"Path({str(marker)!r}).write_text('executed')\n"
+        "import pandas as pd\n"
+        "df = pd.read_csv('customers.csv')\n"
+        "selected = df['age']\n"
+    )
+    if file_type == "ipynb":
+        code_content = json.dumps(
+            {
+                "cells": [
+                    {
+                        "cell_type": "code",
+                        "metadata": {},
+                        "execution_count": None,
+                        "outputs": [],
+                        "source": code.splitlines(keepends=True),
+                    }
+                ],
+                "metadata": {},
+                "nbformat": 4,
+                "nbformat_minor": 5,
+            }
+        ).encode()
+        filename = "consumer.ipynb"
+        content_type = "application/json"
+    else:
+        code_content = code.encode()
+        filename = "consumer.py"
+        content_type = "text/x-python"
+
+    files = _sample_csv_files()
+    files["code_file"] = (filename, code_content, content_type)
+
+    response = TestClient(create_app()).post(ANALYZE_PATH, files=files)
+
+    assert response.status_code == 200
+    report = response.json()["report"]
+    assert report["metadata"]["code_sources"] == [filename]
+    assert "age" in report["code_impact"]["affected_columns"]
+    assert report["code_impact"]["total_references"] > 0
+    assert any(item["column"] == "age" for item in report["code_impact"]["impacts"])
+    assert not marker.exists()
+
+
+def test_invalid_python_syntax_is_ignored_without_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    marker = tmp_path / "invalid-syntax-executed.txt"
+    code = (
+        f"open({str(marker)!r}, 'w').write('executed')\n"
+        "df['age']\n"
+        "def incomplete(:\n"
+        "    pass\n"
+    )
+    files = _sample_csv_files()
+    files["code_file"] = ("consumer.py", code.encode(), "text/x-python")
+
+    response = TestClient(create_app()).post(ANALYZE_PATH, files=files)
+
+    assert response.status_code == 200
+    assert response.json()["report"]["code_impact"]["impacts"] == []
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"", b"{not valid json", json.dumps({"metadata": {}}).encode()],
+)
+def test_empty_csv_and_malformed_notebook_uploads_return_validation_errors(
+    content: bytes,
+):
+    files = _files()
+    if content.startswith(b"{"):
+        files["code_file"] = ("consumer.ipynb", content, "application/json")
+    else:
+        files["old_csv"] = ("empty.csv", content, "text/csv")
+
+    response = TestClient(create_app()).post(ANALYZE_PATH, files=files)
+
+    assert response.status_code == 422
+    assert response.json()["detail"].startswith("Uploaded file content is invalid.")
+
+
+def test_header_only_csv_datasets_return_a_valid_empty_profile():
+    response = TestClient(create_app()).post(
+        ANALYZE_PATH,
+        files=_files(
+            old_content=b"id,value\n",
+            new_content=b"id,value\n",
+        ),
+    )
+
+    assert response.status_code == 200
+    report = response.json()["report"]
+    assert report["datasets"]["old"]["row_count"] == 0
+    assert report["datasets"]["new"]["row_count"] == 0

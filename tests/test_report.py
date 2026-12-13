@@ -181,6 +181,23 @@ def test_finding_explanation_is_in_markdown_and_json():
     assert "Check the source data before using this field." in markdown
 
 
+def test_markdown_metadata_keeps_untrusted_filenames_inside_code_spans():
+    filename = "dataset` <img src=x onerror=alert(1)>.csv"
+    report = build_report(
+        [],
+        old_name=filename,
+        new_name=filename,
+        code_sources=[filename],
+        generated_at="2026-12-13T00:00:00+00:00",
+    )
+
+    markdown = generate_markdown_report(report)
+
+    assert f"- **Old Dataset:** ``{filename}``" in markdown
+    assert f"- **New Dataset:** ``{filename}``" in markdown
+    assert f"- **Analyzed Code:** ``{filename}``" in markdown
+
+
 def test_nan_infinity_and_numpy_pandas_types_serialized_safely():
     finding = Finding(
         category="drift",

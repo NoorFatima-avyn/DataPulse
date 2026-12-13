@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, timezone
@@ -473,6 +474,17 @@ def _md_escape(text: Any) -> str:
     return str(text).replace("\r\n", " ").replace("\n", " ").replace("|", "\\|")
 
 
+def _md_code(text: Any) -> str:
+    """Keep untrusted text inside a Markdown code span, including embedded backticks."""
+    cleaned = str(text).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    longest_backtick_run = max(
+        (len(run) for run in re.findall(r"`+", cleaned)),
+        default=0,
+    )
+    delimiter = "`" * (longest_backtick_run + 1)
+    return f"{delimiter}{cleaned}{delimiter}"
+
+
 def _format_value(value: Any) -> str:
     """Format old/new values concisely for Markdown rendering."""
     if value is None:
@@ -551,11 +563,11 @@ def generate_markdown_report(
         "# DataPulse Dataset Health & Change-Impact Report",
         "",
         f"- **Generated:** {meta['generated_at']}",
-        f"- **Old Dataset:** `{meta['old_dataset']}`",
-        f"- **New Dataset:** `{meta['new_dataset']}`",
+        f"- **Old Dataset:** {_md_code(meta['old_dataset'])}",
+        f"- **New Dataset:** {_md_code(meta['new_dataset'])}",
     ]
     if meta["code_sources"]:
-        sources_fmt = ", ".join(f"`{name}`" for name in meta["code_sources"])
+        sources_fmt = ", ".join(_md_code(name) for name in meta["code_sources"])
         lines.append(f"- **Analyzed Code:** {sources_fmt}")
 
     ded_sev = health["deductions_by_severity"]

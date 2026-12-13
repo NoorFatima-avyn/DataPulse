@@ -8,9 +8,26 @@ export const metadata: Metadata = {
     "Compare dataset versions, understand health changes, and explore downstream code impact.",
 };
 
+const themeBootstrapScript = `try {
+  const savedTheme = window.localStorage.getItem("datapulse-theme");
+  if (savedTheme === "light" || savedTheme === "dark") {
+    document.documentElement.dataset.theme = savedTheme;
+  }
+} catch (error) {
+  console.error("Unable to read the saved DataPulse theme.", error);
+}`;
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" data-theme="dark" className="h-full antialiased">
+    <html
+      lang="en"
+      data-theme="dark"
+      className="h-full antialiased"
+      suppressHydrationWarning
+    >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
+      </head>
       <body className="min-h-full">
         <ThemeProvider>{children}</ThemeProvider>
       </body>

@@ -29,7 +29,7 @@ html[data-theme="light"] {
   --border: #a8c6cf;
   --border-light: #a8c6cf;
   --text: #0f0f0f;
-  --secondary: #98b0b7;
+  --secondary: #506c75;
   --accent: #035d74;
   --warning: #4c6fb5;
   --before: #3a5288;
@@ -232,6 +232,8 @@ input:focus-visible {
 
 .file-input {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 3rem;
   padding: 0.55rem;
   border: 1px solid var(--border);
@@ -655,6 +657,7 @@ input:focus-visible {
 }
 
 .metric-tile {
+  min-width: 0;
   padding: 0.85rem;
   border: 1px solid var(--border);
   border-radius: 0.75rem;
@@ -665,10 +668,12 @@ input:focus-visible {
   display: block;
   color: var(--secondary);
   font-size: 0.71rem;
+  overflow-wrap: anywhere;
 }
 
 .metric-value-row {
   display: flex;
+  min-width: 0;
   align-items: baseline;
   justify-content: space-between;
   gap: 0.55rem;
@@ -676,15 +681,19 @@ input:focus-visible {
 }
 
 .metric-value {
+  min-width: 0;
+  max-width: 100%;
   font-size: 1.2rem;
   font-weight: 720;
   font-variant-numeric: tabular-nums;
 }
 
 .metric-delta {
+  max-width: 100%;
   color: var(--secondary);
   font-size: 0.69rem;
   white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .numeric-comparisons {
@@ -1232,6 +1241,14 @@ input:focus-visible {
     grid-template-columns: 1fr;
   }
 
+  .upload-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .upload-grid .file-field:last-child {
+    grid-column: 1 / -1;
+  }
+
   .numeric-comparisons-heading {
     display: grid;
   }
@@ -1270,6 +1287,20 @@ input:focus-visible {
     grid-template-columns: 1fr;
   }
 
+  .upload-grid .file-field:last-child {
+    grid-column: auto;
+  }
+
+  .upload-panel .section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+
+  .upload-panel .section-heading > .tag {
+    align-self: flex-start;
+  }
+
   .upload-footer {
     align-items: stretch;
     flex-direction: column;
@@ -1283,6 +1314,22 @@ input:focus-visible {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .metric-value-row {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .metric-value {
+    font-size: clamp(0.9rem, 3.2vw, 1.1rem);
+    overflow-wrap: anywhere;
+  }
+
+  .metric-delta {
+    margin-left: auto;
+    white-space: normal;
+    text-align: right;
+  }
+
   .comparison-panel,
   .findings-panel,
   .impact-panel,
@@ -1293,6 +1340,16 @@ input:focus-visible {
 
   .site-footer {
     flex-direction: column;
+  }
+}
+
+@media (max-width: 480px) {
+  .metric-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .metric-value {
+    font-size: 1.05rem;
   }
 }
 

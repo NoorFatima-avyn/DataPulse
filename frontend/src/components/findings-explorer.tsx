@@ -70,7 +70,11 @@ export function FindingsExplorer({ report }: FindingsExplorerProps) {
         </div>
       </div>
 
-      <div className="filter-row" aria-label="Filter findings by category">
+      <div
+        className="filter-row"
+        role="group"
+        aria-label="Filter findings by category"
+      >
         {categories.map((option) => (
           <button
             className="filter-button"
@@ -83,7 +87,11 @@ export function FindingsExplorer({ report }: FindingsExplorerProps) {
           </button>
         ))}
       </div>
-      <div className="filter-row" aria-label="Filter findings by severity">
+      <div
+        className="filter-row"
+        role="group"
+        aria-label="Filter findings by severity"
+      >
         <button
           className="filter-button"
           type="button"

@@ -925,28 +925,115 @@ input:focus-visible {
 }
 
 .finding-card {
+  min-width: 0;
   padding: 0.95rem;
   border: 1px solid var(--border-light);
   border-radius: 0.75rem;
   background: var(--input);
 }
 
+.finding-card--critical {
+  border-inline-start: 4px solid var(--critical);
+}
+
+.finding-card--warning {
+  border-inline-start: 4px solid var(--warning);
+}
+
+.finding-card--info {
+  border-inline-start: 4px solid var(--accent);
+}
+
 .finding-topline {
   display: flex;
+  min-width: 0;
   align-items: flex-start;
   justify-content: space-between;
   gap: 0.75rem;
 }
 
+.finding-heading {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.65rem;
+}
+
 .finding-title {
+  min-width: 0;
   margin: 0;
   font-size: 0.87rem;
   font-weight: 700;
   line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.severity-badge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.22rem 0.5rem;
+  border: 1px solid var(--border-light);
+  border-radius: 999px;
+  font-size: 0.64rem;
+  font-weight: 750;
+  letter-spacing: 0.035em;
+  line-height: 1.25;
+}
+
+.severity-badge--critical {
+  border-color: color-mix(in srgb, var(--critical) 55%, var(--border));
+  background: color-mix(in srgb, var(--critical) 12%, var(--surface-raised));
+  color: var(--critical);
+}
+
+.severity-badge--warning {
+  border-color: color-mix(in srgb, var(--warning) 70%, var(--border));
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface-raised));
+  color: color-mix(in srgb, var(--warning) 45%, var(--text));
+}
+
+.severity-badge--info {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-raised));
+  color: var(--accent);
+}
+
+.severity-marker {
+  display: grid;
+  width: 0.9rem;
+  height: 0.9rem;
+  flex: 0 0 auto;
+  place-items: center;
+  font-size: 0.63rem;
+  font-weight: 850;
+  line-height: 1;
+}
+
+.severity-marker--critical {
+  border-radius: 0.2rem;
+  background: var(--critical);
+  color: var(--page);
+}
+
+.severity-marker--warning {
+  border: 1px solid var(--warning);
+  border-radius: 50%;
+  color: color-mix(in srgb, var(--warning) 45%, var(--text));
+}
+
+.severity-marker--info {
+  border: 1px solid var(--accent);
+  border-radius: 50%;
+  color: var(--accent);
 }
 
 .finding-meta {
   display: flex;
+  min-width: 0;
   flex-wrap: wrap;
   gap: 0.4rem;
   margin-top: 0.4rem;
@@ -963,20 +1050,12 @@ input:focus-visible {
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
-.tag.critical {
-  border-color: color-mix(in srgb, var(--critical) 55%, var(--border));
-  color: var(--critical);
-}
-
-.tag.warning {
-  border-color: color-mix(in srgb, var(--warning) 70%, var(--border));
-  color: var(--warning);
-}
-
-.tag.info {
-  color: var(--accent);
+.finding-meta .tag {
+  color: var(--text);
 }
 
 .finding-copy {
@@ -1007,7 +1086,7 @@ input:focus-visible {
 .finding-plain-language p,
 .finding-recommended-action p {
   margin: 0.35rem 0 0;
-  color: var(--secondary);
+  color: var(--text);
   font-size: 0.76rem;
   line-height: 1.55;
   overflow-wrap: anywhere;

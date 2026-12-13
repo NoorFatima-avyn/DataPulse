@@ -12,6 +12,11 @@ import { FindingCard } from "@/components/finding-card";
 type CategoryFilter = "all" | FindingCategory;
 type SeverityFilter = "all" | Severity;
 
+interface CategorizedFinding {
+  key: FindingCategory;
+  finding: Finding;
+}
+
 interface FindingsExplorerProps {
   report: AnalysisReport;
 }
@@ -27,8 +32,20 @@ const categories: Array<{ value: CategoryFilter; label: string }> = [
 const severities: Array<{ value: Severity; label: string }> = [
   { value: "critical", label: "Critical" },
   { value: "warning", label: "Warning" },
-  { value: "info", label: "Info" },
+  { value: "info", label: "Informational" },
 ];
+
+export function filterFindings(
+  findings: CategorizedFinding[],
+  category: CategoryFilter,
+  severity: SeverityFilter,
+): CategorizedFinding[] {
+  return findings.filter(
+    ({ key, finding }) =>
+      (category === "all" || key === category) &&
+      (severity === "all" || finding.severity === severity),
+  );
+}
 
 export function FindingsExplorer({ report }: FindingsExplorerProps) {
   const [category, setCategory] = useState<CategoryFilter>("all");
@@ -40,11 +57,7 @@ export function FindingsExplorer({ report }: FindingsExplorerProps) {
       ),
     [report.findings],
   );
-  const filteredFindings = findings.filter(
-    ({ key, finding }) =>
-      (category === "all" || key === category) &&
-      (severity === "all" || finding.severity === severity),
-  );
+  const filteredFindings = filterFindings(findings, category, severity);
 
   return (
     <section className="section-card findings-panel">
@@ -108,7 +121,7 @@ export function FindingsExplorer({ report }: FindingsExplorerProps) {
       ) : (
         <div className="finding-list">
           {filteredFindings.map(
-            ({ key, finding }: { key: FindingCategory; finding: Finding }, index) => (
+            ({ key, finding }, index) => (
               <FindingCard
                 key={`${key}-${finding.column ?? "dataset"}-${finding.title}-${index}`}
                 finding={finding}

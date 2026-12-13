@@ -1,5 +1,17 @@
-import type { Finding } from "@/lib/api-types";
+import type { Finding, Severity } from "@/lib/api-types";
 import { formatValue } from "@/lib/format";
+
+const severityLabels: Record<Severity, string> = {
+  critical: "Critical",
+  warning: "Warning",
+  info: "Informational",
+};
+
+const severityMarkers: Record<Severity, string> = {
+  critical: "!",
+  warning: "!",
+  info: "i",
+};
 
 function fallbackExplanation(category: string): string {
   if (category === "schema") {
@@ -14,38 +26,34 @@ function fallbackExplanation(category: string): string {
   return "A dataset change was detected. Review the details before relying on the results.";
 }
 
-function fallbackAction(category: string): string {
-  if (category === "schema") {
-    return "Check reports and scripts that use the affected columns.";
-  }
-  if (category === "quality") {
-    return "Check the source data and confirm how affected records should be handled.";
-  }
-  if (category === "drift") {
-    return "Check whether the change is expected before relying on results from the newer file.";
-  }
-  return "Review the technical details and confirm whether the change is expected.";
-}
-
 export function FindingCard({ finding }: { finding: Finding }) {
-  const severityClass = finding.severity;
+  const severity = finding.severity;
   const explanation =
     finding.explanation?.trim() || fallbackExplanation(finding.category);
   const recommendedAction =
-    finding.recommended_action?.trim() || fallbackAction(finding.category);
+    finding.recommended_action?.trim() ||
+    "No recommended action was provided by the analysis.";
   const technicalDetail = finding.detail?.trim() || "Technical details are not available.";
 
   return (
-    <article className="finding-card">
+    <article className={`finding-card finding-card--${severity}`}>
       <div className="finding-topline">
-        <div>
+        <div className="finding-heading">
+          <span className={`severity-badge severity-badge--${severity}`}>
+            <span
+              className={`severity-marker severity-marker--${severity}`}
+              aria-hidden="true"
+            >
+              {severityMarkers[severity]}
+            </span>
+            {severityLabels[severity]}
+          </span>
           <h3 className="finding-title">{finding.title || "Data finding"}</h3>
-          <div className="finding-meta">
-            <span className={`tag ${severityClass}`}>{finding.severity}</span>
-            <span className="tag">{finding.category}</span>
-            {finding.column && <span className="tag">{finding.column}</span>}
-          </div>
         </div>
+      </div>
+      <div className="finding-meta">
+        <span className="tag">{finding.category}</span>
+        {finding.column && <span className="tag">{finding.column}</span>}
       </div>
       <section className="finding-plain-language" aria-label="Plain-language explanation">
         <h4>What changed and why it matters</h4>

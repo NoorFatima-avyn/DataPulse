@@ -24,6 +24,20 @@ The score starts at 100. The current engine applies weights of 15/5/1 points for
 - **Optional explanations:** Gemini through a backend REST request.
 - **Validation:** pytest and Ruff for Python; Vitest, ESLint, and the Next.js production build for the frontend.
 
+- Team contributions
+
+Team member
+
+Contributions
+
+Noor Fatima
+
+Problem definition and impact, project pitch, design direction, repository setup, documentation, branching workflow, and leading the live demonstration.
+
+Abdullah Niazi (GitHub: @AKNIAZI47)
+
+Analysis engine implementation and explanation (schema, data quality, drift, health scoring, and static code scanning), API and frontend development, and deployment preparation.
+
 ## Architecture
 
 The browser sends multipart uploads directly to FastAPI. The API delegates analysis to `api/analysis.py`, which calls the existing `datapulse/` engine, creates a structured JSON report and a Markdown rendering, and returns both to the frontend. The frontend displays only the API response and builds its downloads from that response.
@@ -156,7 +170,9 @@ Callers served by the same process share its in-memory rate budget: the public M
 
 ## Deploy
 
-Deploy through **one Vercel project**, connected to this GitHub repository, with the repository root as the project root and `phase-2-web-app` as the Production Branch. The root [vercel.json](vercel.json) declares two Vercel Services in the same deployment:
+## Deploy
+
+Deploy through **one Vercel project**, connected to this GitHub repository, with the repository root as the project root and `main` as the Production Branch. The root [vercel.json](vercel.json) declares two Vercel Services in the same deployment:
 
 - The existing Next.js app at service root `frontend/`, with the `nextjs` framework.
 - The existing FastAPI app at service root `./`, with the `fastapi` framework, Python 3.12 from `.python-version`, and `api.main:app` as its entrypoint. Its dependencies come from root `requirements.txt`.
